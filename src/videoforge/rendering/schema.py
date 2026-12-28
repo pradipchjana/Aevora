@@ -95,9 +95,16 @@ class Camera(StrictModel):
 class Animation(StrictModel):
     target: str = Field(min_length=1)
     property: Literal[
-        "position", "rotation", "scale", "opacity", "material.color",
-        "material.roughness", "material.metalness", "material.emissiveIntensity",
-        "camera.position", "camera.lookAt",
+        "position",
+        "rotation",
+        "scale",
+        "opacity",
+        "material.color",
+        "material.roughness",
+        "material.metalness",
+        "material.emissiveIntensity",
+        "camera.position",
+        "camera.lookAt",
     ]
     from_value: AnimationValue = Field(
         validation_alias=AliasChoices("from", "from_value"), serialization_alias="from"
@@ -119,7 +126,9 @@ class Animation(StrictModel):
         ):
             raise ValueError(f"{self.property} animations require 3D vector values")
         scalar_properties = {
-            "opacity", "material.roughness", "material.metalness",
+            "opacity",
+            "material.roughness",
+            "material.metalness",
             "material.emissiveIntensity",
         }
         if self.property in scalar_properties and (
@@ -154,9 +163,7 @@ class Environment(StrictModel):
 
 class SceneDocument(StrictModel):
     schema_version: Literal["1.0"] = Field(alias="schemaVersion")
-    scene_id: str = Field(
-        min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$", alias="sceneId"
-    )
+    scene_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$", alias="sceneId")
     duration: float = Field(gt=0)
     fps: int = Field(gt=0, le=120)
     resolution: Resolution = Field(default_factory=lambda: Resolution(width=1280, height=720))
@@ -189,10 +196,10 @@ class SceneDocument(StrictModel):
             if animation.target != "camera" and animation.property.startswith("material."):
                 target = next(obj for obj in self.objects if obj.id == animation.target)
                 material = target.material or self.style.default_material
-                if (
-                    target.type in {"text", "particles"}
-                    and animation.property not in {"opacity", "material.color"}
-                ):
+                if target.type in {"text", "particles"} and animation.property not in {
+                    "opacity",
+                    "material.color",
+                }:
                     raise ValueError(
                         f"{animation.property} is not supported on {target.type} objects"
                     )
@@ -203,10 +210,10 @@ class SceneDocument(StrictModel):
                     raise ValueError(
                         f"{animation.property} requires a standard material on '{target.id}'"
                     )
-                if (
-                    animation.property == "material.emissiveIntensity"
-                    and material.type not in {"standard", "phong"}
-                ):
+                if animation.property == "material.emissiveIntensity" and material.type not in {
+                    "standard",
+                    "phong",
+                }:
                     raise ValueError(
                         f"{animation.property} requires a standard or phong material "
                         f"on '{target.id}'"
@@ -217,9 +224,7 @@ class SceneDocument(StrictModel):
                 raise ValueError(f"Unknown texture asset '{obj.material.texture}'")
         default_texture = self.style.default_material.texture
         if default_texture and default_texture not in asset_ids:
-            raise ValueError(
-                f"Unknown texture asset '{default_texture}'"
-            )
+            raise ValueError(f"Unknown texture asset '{default_texture}'")
         if self.environment.fog_far <= self.environment.fog_near:
             raise ValueError("environment.fogFar must be greater than fogNear")
         if self.transition_duration * 2 > self.duration:

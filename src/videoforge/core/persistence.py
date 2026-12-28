@@ -172,6 +172,39 @@ class ProjectStore:
                     error TEXT,
                     PRIMARY KEY(project_id, job_id)
                 );
+                CREATE TABLE IF NOT EXISTS assets (
+                    asset_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    asset_type TEXT NOT NULL,
+                    scene_id TEXT,
+                    file_path TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    provider TEXT,
+                    model TEXT,
+                    request_hash TEXT NOT NULL,
+                    generation_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    duration_seconds REAL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(project_id, request_hash)
+                );
+                CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, asset_type);
+                CREATE TABLE IF NOT EXISTS asset_jobs (
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    request_hash TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT,
+                    request_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    asset_id TEXT,
+                    error TEXT,
+                    PRIMARY KEY(project_id, request_hash)
+                );
                 CREATE INDEX IF NOT EXISTS idx_composition_project
                     ON compositions(project_id, started_at);
                 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, event_id);
@@ -298,12 +331,186 @@ class ProjectStore:
                     "composition.recovered",
                     {"job_id": row["job_id"]},
                 )
+            asset_rows = db.execute(
+                "SELECT request_hash FROM asset_jobs WHERE project_id=? AND status='running'",
+                (project_id,),
+            ).fetchall()
+            for row in asset_rows:
+                db.execute(
+                    "UPDATE asset_jobs SET status='pending',error=? WHERE project_id=? AND request_hash=?",
+                    ("Recovered after interrupted process", project_id, row["request_hash"]),
+                )
+                self._event(
+                    db,
+                    project_id,
+                    None,
+                    "assets",
+                    "asset.recovered",
+                    {"request_hash": row["request_hash"]},
+                )
             db.execute(
                 "UPDATE runs SET status='interrupted',finished_at=? "
                 "WHERE project_id=? AND status='running'",
                 (_now(), project_id),
             )
-        return len(rows) + len(render_rows) + len(composition_rows)
+        return len(rows) + len(render_rows) + len(composition_rows) + len(asset_rows)
+
+    def asset(self, project_id: str, asset_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM assets WHERE project_id=? AND asset_id=?", (project_id, asset_id)
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["generation"] = loads(item.pop("generation_json"))
+        return item
+
+    def assets(self, project_id: str, asset_type: str | None = None) -> list[dict[str, Any]]:
+        self.project(project_id)
+        with self._connect() as db:
+            if asset_type:
+                rows = db.execute(
+                    "SELECT * FROM assets WHERE project_id=? AND asset_type=? ORDER BY created_at",
+                    (project_id, asset_type),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM assets WHERE project_id=? ORDER BY created_at", (project_id,)
+                ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["generation"] = loads(item.pop("generation_json"))
+            result.append(item)
+        return result
+
+    def cached_asset(self, project_id: str, request_hash: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM assets WHERE project_id=? AND request_hash=? AND status='completed'",
+                (project_id, request_hash),
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["generation"] = loads(item.pop("generation_json"))
+        return item
+
+    def record_asset_cached(self, project_id: str, asset_id: str, request_hash: str) -> None:
+        with self._transaction() as db:
+            self._event(
+                db,
+                project_id,
+                None,
+                "assets",
+                "asset.cached",
+                {"asset_id": asset_id, "request_hash": request_hash},
+            )
+
+    def begin_asset_job(
+        self,
+        project_id: str,
+        request_hash: str,
+        provider: str,
+        model: str | None,
+        request: dict[str, Any],
+    ) -> int:
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT retry_count FROM asset_jobs WHERE project_id=? AND request_hash=?",
+                (project_id, request_hash),
+            ).fetchone()
+            attempt = (row["retry_count"] if row else 0) + 1
+            db.execute(
+                """INSERT INTO asset_jobs(project_id,request_hash,provider,model,request_json,
+                   status,retry_count,started_at,finished_at,asset_id,error)
+                   VALUES(?,?,?,?,?,'running',?,?,NULL,NULL,NULL)
+                   ON CONFLICT(project_id,request_hash) DO UPDATE SET status='running',
+                   retry_count=excluded.retry_count,started_at=excluded.started_at,
+                   finished_at=NULL,error=NULL""",
+                (project_id, request_hash, provider, model, dumps(request), attempt, _now()),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "assets",
+                "asset.started",
+                {
+                    "provider": provider,
+                    "model": model,
+                    "request_hash": request_hash,
+                    "retry_count": attempt,
+                },
+            )
+            return attempt
+
+    def complete_asset_job(self, project_id: str, request_hash: str, asset: dict[str, Any]) -> None:
+        now = _now()
+        with self._transaction() as db:
+            db.execute(
+                """INSERT INTO assets(asset_id,project_id,asset_type,scene_id,file_path,mime_type,
+                   file_size,sha256,provider,model,request_hash,generation_json,status,
+                   duration_seconds,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(project_id,request_hash) DO UPDATE SET asset_id=excluded.asset_id,
+                   asset_type=excluded.asset_type,scene_id=excluded.scene_id,
+                   file_path=excluded.file_path,mime_type=excluded.mime_type,
+                   file_size=excluded.file_size,sha256=excluded.sha256,provider=excluded.provider,
+                   model=excluded.model,generation_json=excluded.generation_json,status='completed',
+                   duration_seconds=excluded.duration_seconds,created_at=excluded.created_at""",
+                (
+                    asset["asset_id"],
+                    project_id,
+                    asset["asset_type"],
+                    asset.get("scene_id"),
+                    asset["file_path"],
+                    asset["mime_type"],
+                    asset["file_size"],
+                    asset["sha256"],
+                    asset.get("provider"),
+                    asset.get("model"),
+                    request_hash,
+                    dumps(asset.get("generation", {})),
+                    "completed",
+                    asset.get("duration_seconds"),
+                    now,
+                ),
+            )
+            db.execute(
+                "UPDATE asset_jobs SET status='completed',finished_at=?,asset_id=?,error=NULL "
+                "WHERE project_id=? AND request_hash=?",
+                (now, asset["asset_id"], project_id, request_hash),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "assets",
+                "asset.completed",
+                {
+                    "asset_id": asset["asset_id"],
+                    "asset_type": asset["asset_type"],
+                    "path": asset["file_path"],
+                    "sha256": asset["sha256"],
+                },
+            )
+
+    def fail_asset_job(self, project_id: str, request_hash: str, error: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE asset_jobs SET status='failed',finished_at=?,error=? "
+                "WHERE project_id=? AND request_hash=?",
+                (_now(), error, project_id, request_hash),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "assets",
+                "asset.failed",
+                {"request_hash": request_hash, "error": error},
+            )
 
     def begin_composition(
         self,
@@ -620,6 +827,14 @@ class ProjectStore:
                     (project_id,),
                 )
             ]
+            asset_jobs = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT project_id,request_hash,provider,model,status,retry_count,started_at,finished_at,asset_id,error "
+                    "FROM asset_jobs WHERE project_id=? ORDER BY started_at",
+                    (project_id,),
+                )
+            ]
             events = [
                 dict(r)
                 for r in db.execute(
@@ -632,6 +847,7 @@ class ProjectStore:
             "stages": stages,
             "render_scenes": render_scenes,
             "compositions": compositions,
+            "asset_jobs": asset_jobs,
             "recent_events": list(reversed(events)),
         }
 

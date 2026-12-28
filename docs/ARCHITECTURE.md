@@ -17,8 +17,7 @@ This proves the SDK's model adapter, agent contracts, orchestration and durable 
 2. Render versioned scene documents with the TypeScript Three.js/Playwright
    backend. Python validates, orchestrates and persists each scene and frame
    in the existing SQLite runtime.
-3. Add asset provider interfaces for image and TTS.
-4. Add evaluator, targeted scene retries and human approval gates.
+3. Add autonomous evaluation and targeted scene retries.
 
 ## Rendering boundary (v0.3)
 
@@ -39,3 +38,15 @@ not trigger rendering. FFmpeg command execution is isolated in `ffmpeg.py`;
 composition inputs and settings are fingerprinted and job state plus events are
 stored transactionally in the existing SQLite runtime. The output is validated
 with ffprobe before the job is marked complete.
+
+## Multimodal provider boundary (v0.5)
+
+Media providers are selected through a modality/provider registry and declare
+capabilities before generation. The asset manager hashes canonical requests,
+validates outputs, writes files under the project, and persists metadata and
+retry/recovery state in the existing SQLite runtime. macOS `say` plus
+`afconvert` provides local narration when the host speech service is usable.
+Image and music generation contracts fail explicitly because no local models
+were available to verify. Imported music and generated narration can be passed
+to the compositor; image-to-scene assignment and automatic asset planning
+remain future work.

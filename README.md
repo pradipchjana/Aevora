@@ -55,6 +55,13 @@ brew install ffmpeg
 videoforge compose <project-id>
 videoforge compose --project <project-id> --output output/final.mp4 --resume
 videoforge status <project-id>
+
+videoforge providers list
+videoforge providers check
+videoforge generate narration <project-id>
+videoforge generate music <project-id> --file ./music.wav
+videoforge assets list <project-id>
+videoforge assets validate <project-id>
 ```
 
 The default output is `<project-dir>/output/final.mp4`. Composition reads the
@@ -64,6 +71,9 @@ validation and troubleshooting.
 
 For the complete prompt-to-MP4 procedure, see
 [End-to-end process](docs/VIDEOFORGE_PROCESS.md).
+
+For local multimodal provider setup, generation commands, asset reuse, and
+provider limitations, see [Multimodal providers](docs/PROVIDERS.md).
 
 ## Python API
 
@@ -116,8 +126,11 @@ The database stores workflow state, not generated media blobs. Stage artefacts r
 - Headless Chromium PNG capture with scene/frame checkpoints and resume
 - CLI render, per-scene selection, frame ranges and rendering status
 - FFmpeg MP4 composition, timeline validation and resumable composition jobs
+- Provider registry and SQLite-indexed project assets
+- macOS `say` narration adapter and imported music assets
+- Explicit unavailable-provider checks for image and music generation
 
-Not yet implemented: image diffusion, TTS, music generation and autonomous revision loops. These remain separate milestones.
+Not yet implemented: local image/music generation adapters and autonomous revision loops.
 
 ## Design rules
 

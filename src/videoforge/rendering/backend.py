@@ -82,8 +82,7 @@ class ThreeJSRenderer:
         renderer = self.node_dir / "dist" / "cli.js"
         if not renderer.is_file():
             raise RuntimeError(
-                "Three.js renderer is not built; run npm ci and npm run build "
-                f"in {self.node_dir}"
+                f"Three.js renderer is not built; run npm ci and npm run build in {self.node_dir}"
             )
         try:
             process = subprocess.run(

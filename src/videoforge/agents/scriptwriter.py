@@ -12,7 +12,7 @@ class ScriptwriterAgent(Agent):
     async def run(self, state):
         prompt = f"""
 Create a concise, factual video narration plan for this request:
-{state['user_prompt']}
+{state["user_prompt"]}
 
 Return JSON matching this shape:
 {{

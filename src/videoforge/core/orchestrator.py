@@ -11,8 +11,12 @@ from videoforge.core.registry import AgentRegistry
 class Orchestrator:
     """Sequential agent runner with durable, input-sensitive checkpoints."""
 
-    def __init__(self, registry: AgentRegistry, on_stage: Callable[[str], None] | None = None,
-                 store: ProjectStore | None = None):
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        on_stage: Callable[[str], None] | None = None,
+        store: ProjectStore | None = None,
+    ):
         self.registry = registry
         self.on_stage = on_stage or (lambda _stage: None)
         self.store = store
@@ -22,8 +26,13 @@ class Orchestrator:
         payload = f"{stage}\0{dumps(state)}".encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
-    async def execute(self, state: dict[str, Any], stages: list[str],
-                      project_id: str | None = None, run_id: str | None = None) -> dict[str, Any]:
+    async def execute(
+        self,
+        state: dict[str, Any],
+        stages: list[str],
+        project_id: str | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
         current = dict(state)
         for stage in stages:
             agent = self.registry.get(stage)

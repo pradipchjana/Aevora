@@ -4,30 +4,183 @@ import json
 import math
 import os
 import re
+import wave
 from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 from videoforge.agents.scriptwriter import ScriptwriterAgent
 from videoforge.agents.storyboard import StoryboardAgent
+from videoforge.assets import AssetManager
 from videoforge.compositor import ComposeConfig, Compositor
 from videoforge.compositor.pipeline import scene_timeline
 from videoforge.core.orchestrator import Orchestrator
 from videoforge.core.persistence import ProjectStore
 from videoforge.core.registry import AgentRegistry
 from videoforge.models import ProjectResult
+from videoforge.providers.image.base import ImageRequest
+from videoforge.providers.image.local import LocalImageProvider
+from videoforge.providers.music.base import MusicRequest
+from videoforge.providers.music.local import LocalMusicProvider
 from videoforge.providers.ollama import OllamaProvider
+from videoforge.providers.registry import ProviderRegistry
+from videoforge.providers.tts.base import TTSRequest
+from videoforge.providers.tts.local import MacSayTTSProvider
 from videoforge.rendering.backend import ThreeJSRenderer, sha256_file
 from videoforge.rendering.schema import SceneDocument
 
 
 class VideoProject:
-    def __init__(self, *, project_id, project_dir, prompt, orchestrator, store):
+    def __init__(self, *, project_id, project_dir, prompt, orchestrator, store, provider_registry):
         self.project_id = project_id
         self.project_dir = project_dir
         self.prompt = prompt
         self.orchestrator = orchestrator
         self.store = store
+        self.provider_registry = provider_registry
+
+    @property
+    def assets(self) -> AssetManager:
+        return AssetManager(self.store, self.project_id, self.project_dir)
+
+    def _provider_settings(self, modality: str) -> tuple[str, str | None, int, bool]:
+        path = self.project_dir / "providers.json"
+        config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        section = config.get("providers", {}).get(modality, {})
+        default = {"image": "local", "tts": "local-say", "music": "local"}[modality]
+        selected = (
+            os.getenv(f"VIDEOFORGE_{modality.upper()}_PROVIDER")
+            or section.get("provider")
+            or default
+        )
+        model = section.get("model")
+        retries = int(config.get("generation", {}).get("max_retries", 2))
+        if retries < 0:
+            raise ValueError("generation.max_retries cannot be negative")
+        reuse = bool(config.get("generation", {}).get("reuse_existing_assets", True))
+        return selected, model, retries, reuse
+
+    def generate_narration(
+        self,
+        text: str | None = None,
+        *,
+        scene_id: str | None = None,
+        provider_id: str | None = None,
+        voice: str | None = None,
+        language: str | None = None,
+        speed: int = 175,
+        sample_rate: int = 22050,
+    ) -> dict[str, object]:
+        self.store.recover_interrupted(self.project_id)
+        selected, model, retries, reuse = self._provider_settings("tts")
+        settings_path = self.project_dir / "providers.json"
+        if voice is None and settings_path.is_file():
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            voice = settings.get("providers", {}).get("tts", {}).get("voice")
+        provider = self._provider_registry().get("tts", provider_id or selected)
+        if model and provider.model != model:
+            raise ValueError(
+                f"Configured TTS model '{model}' is unavailable for provider '{provider.provider_id}'"
+            )
+        manager = self.assets
+        if text is not None:
+            asset = manager.generate(
+                "narration",
+                provider,
+                TTSRequest(text, voice, language, speed, "wav", sample_rate),
+                scene_id=scene_id,
+                max_retries=retries,
+                reuse_existing=reuse,
+            )
+            return {"segments": [asset], "combined": asset if scene_id is None else None}
+        manifest = json.loads(
+            (self.project_dir / "scene_manifest.json").read_text(encoding="utf-8")
+        )
+        scenes = manifest.get("scenes", [])
+        if scene_id:
+            scenes = [item for item in scenes if item.get("id") == scene_id]
+            if not scenes:
+                raise KeyError(f"No scene found: {scene_id}")
+        segments = []
+        for scene in scenes:
+            narration = str(scene.get("narration", "")).strip()
+            if not narration:
+                continue
+            segments.append(
+                manager.generate(
+                    "narration",
+                    provider,
+                    TTSRequest(narration, voice, language, speed, "wav", sample_rate),
+                    scene_id=scene.get("id"),
+                    max_retries=retries,
+                    reuse_existing=reuse,
+                )
+            )
+        if not segments:
+            raise ValueError("No narration text found in selected project scenes")
+        combined = None
+        if not scene_id:
+            combined_path = self.project_dir / "assets" / "work" / "project-narration.wav"
+            combined_path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(segments[0]["file_path"], "rb") as first:
+                params = first.getparams()
+                frame_data = [first.readframes(first.getnframes())]
+            for segment in segments[1:]:
+                with wave.open(segment["file_path"], "rb") as part:
+                    if part.getparams()[:3] != params[:3]:
+                        raise ValueError("TTS segments have incompatible WAV formats")
+                    frame_data.append(part.readframes(part.getnframes()))
+            with wave.open(str(combined_path), "wb") as joined:
+                joined.setparams(params)
+                for data in frame_data:
+                    joined.writeframes(data)
+            combined = manager.register_file(
+                combined_path,
+                "narration",
+                scene_id=None,
+                provider="videoforge-concat",
+                model=None,
+                generation={"ordered_asset_ids": [item["asset_id"] for item in segments]},
+            )
+        return {"segments": segments, "combined": combined}
+
+    def generate_image(
+        self, request: ImageRequest, *, scene_id: str | None = None, provider_id: str | None = None
+    ) -> dict:
+        self.store.recover_interrupted(self.project_id)
+        selected, model, retries, reuse = self._provider_settings("image")
+        provider = self._provider_registry().get("image", provider_id or selected)
+        if model and provider.model != model:
+            raise ValueError(
+                f"Configured image model '{model}' is unavailable for provider '{provider.provider_id}'"
+            )
+        return self.assets.generate(
+            "image",
+            provider,
+            request,
+            scene_id=scene_id,
+            max_retries=retries,
+            reuse_existing=reuse,
+        )
+
+    def generate_music(self, request: MusicRequest, *, provider_id: str | None = None) -> dict:
+        self.store.recover_interrupted(self.project_id)
+        selected, model, retries, reuse = self._provider_settings("music")
+        provider = self._provider_registry().get("music", provider_id or selected)
+        if model and provider.model != model:
+            raise ValueError(
+                f"Configured music model '{model}' is unavailable for provider '{provider.provider_id}'"
+            )
+        return self.assets.generate(
+            "music",
+            provider,
+            request,
+            max_retries=retries,
+            reuse_existing=reuse,
+        )
+
+    def _provider_registry(self) -> ProviderRegistry:
+        return self.provider_registry
 
     def compose(
         self,
@@ -62,6 +215,15 @@ class VideoProject:
         if project_config.is_file():
             options = json.loads(project_config.read_text(encoding="utf-8"))
         options.update(asdict(config) if isinstance(config, ComposeConfig) else (config or {}))
+        for kind in ("narration", "music"):
+            if not options.get(kind):
+                candidates = [
+                    item
+                    for item in self.store.assets(self.project_id, kind)
+                    if item.get("scene_id") is None and AssetManager.validate_record(item)
+                ]
+                if candidates:
+                    options[kind] = candidates[-1]["file_path"]
         config = ComposeConfig(**options)
         for audio_field in ("narration", "music"):
             audio_path = getattr(config, audio_field)
@@ -438,6 +600,10 @@ class VideoForge:
         self.output_dir = Path(output_dir or os.getenv("VIDEOFORGE_WORKSPACE", "./workspace"))
         self.llm = OllamaProvider(model=model, base_url=base_url)
         self.store = ProjectStore(self.output_dir / ".videoforge" / "runtime.sqlite3")
+        self.provider_registry = ProviderRegistry()
+        self.provider_registry.register(LocalImageProvider())
+        self.provider_registry.register(MacSayTTSProvider())
+        self.provider_registry.register(LocalMusicProvider())
 
         registry = AgentRegistry()
         registry.register(ScriptwriterAgent(self.llm))
@@ -452,6 +618,7 @@ class VideoForge:
             prompt=metadata["prompt"],
             orchestrator=self.orchestrator,
             store=self.store,
+            provider_registry=self.provider_registry,
         )
 
     async def create(self, prompt: str) -> VideoProject:
@@ -469,4 +636,5 @@ class VideoForge:
             prompt=prompt,
             orchestrator=self.orchestrator,
             store=self.store,
+            provider_registry=self.provider_registry,
         )

@@ -6,8 +6,183 @@ from rich import print
 from rich.table import Table
 
 from videoforge import VideoForge
+from videoforge.providers.image.base import ImageRequest
+from videoforge.providers.music.base import MusicRequest
 
 app = typer.Typer(help="Local-first agentic video generation SDK")
+providers_app = typer.Typer(help="Inspect multimodal providers")
+assets_app = typer.Typer(help="List and validate project assets")
+generate_app = typer.Typer(help="Generate or import multimodal assets")
+app.add_typer(providers_app, name="providers")
+app.add_typer(assets_app, name="assets")
+app.add_typer(generate_app, name="generate")
+
+
+@providers_app.command("list")
+def providers_list():
+    forge = VideoForge()
+    table = Table("Modality", "Provider", "Model", "Local", "Generation")
+    for provider in forge.provider_registry.list():
+        table.add_row(
+            provider.capabilities.modality,
+            provider.provider_id,
+            provider.model or "not configured",
+            str(provider.capabilities.local),
+            str(provider.capabilities.generation),
+        )
+    print(table)
+
+
+@providers_app.command("check")
+def providers_check():
+    async def run():
+        forge = VideoForge()
+        table = Table("Provider", "Available", "Details")
+        for provider in forge.provider_registry.list():
+            try:
+                state = provider.check()
+                details = state.get("reason") or (
+                    f"{len(state.get('voices', []))} installed voice(s)"
+                    if "voices" in state
+                    else "ready"
+                )
+                table.add_row(
+                    f"{provider.capabilities.modality}/{provider.provider_id}",
+                    str(state.get("available", False)),
+                    details,
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                table.add_row(
+                    f"{provider.capabilities.modality}/{provider.provider_id}", "False", str(exc)
+                )
+        try:
+            models = await forge.llm.list_models()
+            names = ", ".join(item["name"] for item in models) or "No models installed"
+            table.add_row("text/ollama", "True", names)
+        except Exception as exc:
+            table.add_row("text/ollama", "False", f"Local Ollama unavailable: {exc}")
+        print(table)
+
+    asyncio.run(run())
+
+
+@assets_app.command("list")
+def assets_list(project_id: str):
+    forge = VideoForge()
+    try:
+        assets = forge.store.assets(project_id)
+    except KeyError as exc:
+        print(f"[red]{exc}[/red]")
+        raise typer.Exit(2)
+    table = Table("ID", "Type", "Scene", "Provider", "Bytes", "SHA-256", "Path")
+    for item in assets:
+        table.add_row(
+            item["asset_id"],
+            item["asset_type"],
+            item["scene_id"] or "project",
+            item["provider"] or "",
+            str(item["file_size"]),
+            item["sha256"][:12],
+            item["file_path"],
+        )
+    print(table)
+
+
+@assets_app.command("validate")
+def assets_validate(project_id: str):
+    forge = VideoForge()
+    try:
+        results = forge.open(project_id).assets.validate_all()
+    except KeyError as exc:
+        print(f"[red]{exc}[/red]")
+        raise typer.Exit(2)
+    for result in results:
+        print(
+            f"{'[green]valid[/green]' if result['valid'] else '[red]invalid[/red]'} {result['asset_id']} · {result['path']}"
+        )
+    if any(not result["valid"] for result in results):
+        raise typer.Exit(1)
+
+
+@generate_app.command("narration")
+def generate_narration(
+    project_id: str,
+    scene: str | None = typer.Option(None, help="Generate one scene's narration"),
+    text: str | None = typer.Option(None, help="Generate an individual narration segment"),
+    voice: str | None = typer.Option(None),
+    language: str | None = typer.Option(None),
+    speed: int = typer.Option(175, min=80, max=450),
+):
+    try:
+        result = (
+            VideoForge()
+            .open(project_id)
+            .generate_narration(
+                text,
+                scene_id=scene,
+                voice=voice,
+                language=language,
+                speed=speed,
+            )
+        )
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Narration generation failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+    for segment in result["segments"]:
+        print(
+            f"[green]{segment['asset_id']}[/green] · {segment['file_path']} · {segment.get('duration_seconds')}s"
+        )
+    if result.get("combined"):
+        print(f"Project narration: {result['combined']['file_path']}")
+
+
+@generate_app.command("images")
+def generate_images(
+    project_id: str,
+    prompt: str = typer.Option(...),
+    negative_prompt: str | None = typer.Option(None),
+    scene: str | None = typer.Option(None),
+    width: int = typer.Option(1024, min=64, max=4096),
+    height: int = typer.Option(1024, min=64, max=4096),
+    seed: int | None = typer.Option(None),
+):
+    try:
+        result = (
+            VideoForge()
+            .open(project_id)
+            .generate_image(
+                ImageRequest(prompt, negative_prompt, width, height, seed=seed),
+                scene_id=scene,
+            )
+        )
+        print(f"[green]{result['file_path']}[/green]")
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(f"[red]Image generation failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+
+
+@generate_app.command("music")
+def generate_music(
+    project_id: str,
+    prompt: str | None = typer.Option(None),
+    duration: float = typer.Option(30.0, min=0.1),
+    file: str | None = typer.Option(None, help="Import an existing music file"),
+    mood: str | None = typer.Option(None),
+    genre: str | None = typer.Option(None),
+    seed: int | None = typer.Option(None),
+):
+    try:
+        video = VideoForge().open(project_id)
+        if file:
+            result = video.assets.import_file(file, "music")
+        elif prompt:
+            result = video.generate_music(MusicRequest(prompt, duration, mood, genre, seed=seed))
+        else:
+            raise ValueError("Provide --file to import audio or --prompt to request generation")
+        print(f"[green]{result['file_path']}[/green]")
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Music operation failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
 
 
 @app.command()
@@ -198,6 +373,17 @@ def status(project_id: str):
                 item["job_id"], item["status"], item["output_path"], item["error"] or ""
             )
         print(composition_table)
+    if data.get("asset_jobs"):
+        asset_table = Table("Provider", "Status", "Attempts", "Asset", "Error")
+        for item in data["asset_jobs"]:
+            asset_table.add_row(
+                f"{item['provider']} / {item['model'] or ''}",
+                item["status"],
+                str(item["retry_count"]),
+                item["asset_id"] or "",
+                item["error"] or "",
+            )
+        print(asset_table)
 
 
 @app.command()

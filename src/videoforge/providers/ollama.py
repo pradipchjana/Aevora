@@ -23,9 +23,7 @@ class OllamaProvider:
             ],
         }
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                f"{self.base_url}/api/chat", json=payload
-            )
+            response = await client.post(f"{self.base_url}/api/chat", json=payload)
             response.raise_for_status()
             data = response.json()
         return data["message"]["content"]
@@ -35,3 +33,13 @@ class OllamaProvider:
             response = await client.get(f"{self.base_url}/api/tags")
             response.raise_for_status()
             return True
+
+    async def list_models(self) -> list[dict[str, str]]:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(f"{self.base_url}/api/tags")
+            response.raise_for_status()
+            payload = response.json()
+        return [
+            {"name": model.get("name", ""), "family": model.get("details", {}).get("family", "")}
+            for model in payload.get("models", [])
+        ]
