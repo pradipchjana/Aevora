@@ -7,7 +7,7 @@ A local-first, extensible agentic SDK for video production. The first milestone 
 - macOS on Apple Silicon
 - Python 3.12+
 - Ollama installed and running
-- A model pulled locally, e.g. `ollama pull qwen3:8b`
+- A model already pulled locally (`ollama list` shows the exact model tag)
 
 ## Install
 
@@ -20,10 +20,11 @@ pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-Set the model in `.env` or pass it to the SDK. The starter uses environment variables without requiring a dotenv dependency; export them in your shell if needed.
+Set `OLLAMA_MODEL` to the exact tag shown by `ollama list`. The starter reads environment variables directly; it does not automatically load `.env`.
 
 ```bash
-export OLLAMA_MODEL=qwen3:8b
+ollama list
+export OLLAMA_MODEL="<installed-model-tag>"
 videoforge doctor
 videoforge create "A 45-second 3D explainer about how black holes bend light"
 ```
@@ -47,6 +48,25 @@ async def main():
 asyncio.run(main())
 ```
 
+## Persistent runtime (v0.2)
+
+The runtime database is stored at `workspace/.videoforge/runtime.sqlite3` (SQLite WAL mode). It contains projects, runs, stage attempts, checkpoints and an append-only event log. Each completed stage saves a serialised snapshot of the accumulated workflow state. The stage input fingerprint is SHA-256 over the stage name and canonical state; a checkpoint is reused only when that fingerprint matches. A changed upstream result therefore invalidates downstream work naturally.
+
+```bash
+# Inspect a project's stage state
+videoforge status <project-id>
+
+# Inspect its execution history
+videoforge events <project-id> --limit 50
+
+# Resume; completed, unchanged stages are loaded from SQLite
+videoforge resume <project-id>
+```
+
+`VideoForge.open(project_id)` reopens a project in Python. `VideoProject.run()` is safe to call again: it recovers stages left in `running` by a previous crashed process, then reuses valid checkpoints. A per-project OS file lock prevents concurrent local runs. Failed stages are retried on the next run; blocked stages can be recorded explicitly through `ProjectStore.block_stage`.
+
+The database stores workflow state, not generated media blobs. Stage artefacts remain in the project directory. Keep the database and project directory together when backing up or moving a project.
+
 ## Current scope
 
 - Custom agent abstraction and registry
@@ -54,10 +74,12 @@ asyncio.run(main())
 - Script and storyboard agents
 - Validated Pydantic scene-manifest contract
 - Sequential workflow orchestration with explicit state
+- SQLite checkpoints, run/stage status, append-only event history and resume support
+- Input-sensitive checkpoint reuse and per-project process locking
 - Local project files and JSON artefacts
 - Mock mode for tests and offline development
 
-Not yet implemented: actual Three.js rendering, image diffusion, TTS, music generation, autonomous revision loops, and resumable checkpoints. These are explicit next milestones rather than pretend-working features.
+Not yet implemented: actual Three.js rendering, image diffusion, TTS, music generation and autonomous revision loops. These are explicit next milestones rather than pretend-working features.
 
 ## Design rules
 

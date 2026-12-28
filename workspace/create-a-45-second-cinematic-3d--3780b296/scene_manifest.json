@@ -1,0 +1,64 @@
+{
+  "project_title": "The Mystery of Black Holes",
+  "style": "cinematic 3D",
+  "aspect_ratio": "16:9",
+  "fps": 30,
+  "scenes": [
+    {
+      "id": "scene_01",
+      "title": "What is a Black Hole?",
+      "duration_seconds": 11.0,
+      "narration": "A black hole is a region in space where gravity is so strong that not even light can escape. Formed when massive stars collapse under their own gravity, creating a point of infinite density called a singularity.",
+      "visual_description": "Dark cosmic void with a collapsing supernova star in the foreground. A glowing singularity forms at the center, surrounded by distorted spacetime ripples. Reddish light pulses from the event horizon.",
+      "camera_movement": "slow dolly",
+      "objects": [
+        "collapsing star",
+        "black hole singularity",
+        "distorted spacetime"
+      ],
+      "transition": "cut"
+    },
+    {
+      "id": "scene_02",
+      "title": "Event Horizon Explained",
+      "duration_seconds": 10.0,
+      "narration": "The event horizon is the boundary around a black hole beyond which nothing can escape its gravitational pull. Once crossed, the intense gravity stretches matter and light into a phenomenon known as spaghettification.",
+      "visual_description": "A glowing orange event horizon with a star approaching it. The star is stretched into a long filament as it crosses the boundary. Accretion disk swirls with blue light, showing gravitational lensing effects.",
+      "camera_movement": "slow zoom",
+      "objects": [
+        "event horizon",
+        "spaghettified star",
+        "accretion disk"
+      ],
+      "transition": "cut"
+    },
+    {
+      "id": "scene_03",
+      "title": "Gravitational Effects",
+      "duration_seconds": 12.0,
+      "narration": "Black holes warp spacetime, causing time dilation and gravitational lensing. Their immense gravity can influence nearby stars and gas, forming accretion disks that emit X-rays as matter heats up before being consumed.",
+      "visual_description": "A black hole with a glowing accretion disk orbiting it. Nearby stars orbit in elliptical paths, with light bending around the event horizon. X-ray flares erupt from the disk's poles.",
+      "camera_movement": "slow orbit",
+      "objects": [
+        "accretion disk",
+        "orbiting stars",
+        "gravitational lensing"
+      ],
+      "transition": "cut"
+    },
+    {
+      "id": "scene_04",
+      "title": "The Final Word",
+      "duration_seconds": 12.0,
+      "narration": "Though invisible, black holes are detected by their interactions with surrounding matter. They challenge our understanding of physics, serving as cosmic laboratories for testing theories like general relativity and quantum mechanics.",
+      "visual_description": "Astronomers in a control room observing data streams. Simulated 3D models show black hole mergers and gravitational waves. The final shot reveals a supermassive black hole at the galaxy's core with swirling gas clouds.",
+      "camera_movement": "slow push in",
+      "objects": [
+        "telescope array",
+        "data visualization",
+        "supermassive black hole"
+      ],
+      "transition": "cut"
+    }
+  ]
+}

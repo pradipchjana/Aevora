@@ -1,0 +1,27 @@
+{
+  "title": "The Mystery of Black Holes",
+  "target_duration_seconds": 45,
+  "audience": "general",
+  "sections": [
+    {
+      "heading": "What is a Black Hole?",
+      "narration": "A black hole is a region in space where gravity is so strong that not even light can escape. Formed when massive stars collapse under their own gravity, creating a point of infinite density called a singularity.",
+      "estimated_seconds": 11.0
+    },
+    {
+      "heading": "Event Horizon Explained",
+      "narration": "The event horizon is the boundary around a black hole beyond which nothing can escape its gravitational pull. Once crossed, the intense gravity stretches matter and light into a phenomenon known as spaghettification.",
+      "estimated_seconds": 10.0
+    },
+    {
+      "heading": "Gravitational Effects",
+      "narration": "Black holes warp spacetime, causing time dilation and gravitational lensing. Their immense gravity can influence nearby stars and gas, forming accretion disks that emit X-rays as matter heats up before being consumed.",
+      "estimated_seconds": 12.0
+    },
+    {
+      "heading": "The Final Word",
+      "narration": "Though invisible, black holes are detected by their interactions with surrounding matter. They challenge our understanding of physics, serving as cosmic laboratories for testing theories like general relativity and quantum mechanics.",
+      "estimated_seconds": 12.0
+    }
+  ]
+}

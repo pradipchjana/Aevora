@@ -1,0 +1,6 @@
+{
+  "project_id": "create-a-45-second-cinematic-3d--3780b296",
+  "prompt": "Create a 45-second cinematic 3D video explaining how black holes work",
+  "status": "planned",
+  "next_step": "Connect a renderer adapter to scene_manifest.json"
+}
