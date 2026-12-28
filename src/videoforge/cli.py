@@ -1,11 +1,16 @@
 import asyncio
 import json
+from pathlib import Path
 
+import httpx
 import typer
 from rich import print
 from rich.table import Table
 
 from videoforge import VideoForge
+from videoforge.evaluator import EvaluatorService
+from videoforge.evaluator.policies import EvaluationPolicy
+from videoforge.evaluator.vision import OllamaVisionEvaluator
 from videoforge.providers.image.base import ImageRequest
 from videoforge.providers.music.base import MusicRequest
 
@@ -16,6 +21,114 @@ generate_app = typer.Typer(help="Generate or import multimodal assets")
 app.add_typer(providers_app, name="providers")
 app.add_typer(assets_app, name="assets")
 app.add_typer(generate_app, name="generate")
+
+
+def _evaluation_policy(project_dir: Path, max_attempts: int | None = None) -> EvaluationPolicy:
+    config_path = project_dir / "evaluation.json"
+    values = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+    if max_attempts is not None:
+        values["max_repair_attempts"] = max_attempts
+    return EvaluationPolicy(**values)
+
+
+def _print_evaluation(result):
+    print(f"[bold]Quality[/bold] {result.status} · {result.score}/100 · {result.evaluation_id}")
+    table = Table("Check", "Result", "Severity", "Reason")
+    for check in result.checks:
+        table.add_row(
+            check.name, "pass" if check.passed else "fail", check.severity, check.reason or ""
+        )
+    print(table)
+    if result.failures:
+        failure_table = Table("Failure", "Category", "Scene", "Repair", "Description")
+        for failure in result.failures:
+            failure_table.add_row(
+                failure.failure_id,
+                failure.category,
+                failure.scene_id or "",
+                failure.suggested_action or "manual",
+                failure.description,
+            )
+        print(failure_table)
+
+
+@app.command()
+def evaluate(
+    project_id: str,
+    scene: str | None = typer.Option(None, help="Evaluate one scene"),
+    assets: bool = typer.Option(False, help="Evaluate assets only"),
+    video: bool = typer.Option(False, help="Include the final MP4"),
+    vision_model: str | None = typer.Option(None, help="Optional Ollama vision model"),
+):
+    try:
+        project = VideoForge().open(project_id)
+        evaluator = EvaluatorService(
+            project,
+            _evaluation_policy(project.project_dir),
+            OllamaVisionEvaluator(vision_model) if vision_model else None,
+        )
+        if vision_model:
+            result = asyncio.run(
+                evaluator.evaluate_with_vision(
+                    scene,
+                    include_assets=True,
+                    include_video=video,
+                )
+            )
+        else:
+            result = evaluator.evaluate(
+                scene,
+                include_assets=True,
+                include_video=video,
+                include_scenes=not assets,
+            )
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Evaluation failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+    _print_evaluation(result)
+    if result.status in {"failed", "needs_repair"}:
+        raise typer.Exit(1)
+
+
+@app.command()
+def repair(
+    project_id: str,
+    scene: str | None = typer.Option(None),
+    resume: bool = typer.Option(False),
+    max_attempts: int | None = typer.Option(None, min=0),
+):
+    async def run():
+        try:
+            project = VideoForge().open(project_id)
+            service = EvaluatorService(
+                project, _evaluation_policy(project.project_dir, max_attempts)
+            )
+            result, actions = await service.repair(scene_id=scene, resume=resume)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            print(f"[red]Repair failed:[/red] {exc}")
+            raise typer.Exit(1) from exc
+        for action in actions:
+            print(
+                f"{action['status']} · {action['action']} · {action.get('scene_id') or action.get('asset_id') or action['failure_id']}"
+            )
+        _print_evaluation(result)
+        if result.status in {"failed", "needs_repair"}:
+            raise typer.Exit(1)
+
+    asyncio.run(run())
+
+
+@app.command("quality-report")
+def quality_report(project_id: str):
+    try:
+        project = VideoForge().open(project_id)
+        result = EvaluatorService(project, _evaluation_policy(project.project_dir)).evaluate(
+            include_video=True
+        )
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Quality report failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+    _print_evaluation(result)
 
 
 @providers_app.command("list")
@@ -59,7 +172,7 @@ def providers_check():
             models = await forge.llm.list_models()
             names = ", ".join(item["name"] for item in models) or "No models installed"
             table.add_row("text/ollama", "True", names)
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             table.add_row("text/ollama", "False", f"Local Ollama unavailable: {exc}")
         print(table)
 
@@ -252,7 +365,7 @@ def doctor():
             await forge.llm.health()
             print(f"[green]Ollama reachable[/green] · model: {forge.llm.model}")
             print(f"SQLite runtime: {forge.store.database}")
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             print(f"[red]Ollama check failed:[/red] {exc}")
             raise typer.Exit(1)
 
@@ -384,6 +497,25 @@ def status(project_id: str):
                 item["error"] or "",
             )
         print(asset_table)
+    if data.get("evaluations"):
+        evaluation_table = Table("Evaluation", "Status", "Score", "Started")
+        for item in data["evaluations"]:
+            evaluation_table.add_row(
+                item["evaluation_id"], item["status"], str(item["score"]), item["started_at"] or ""
+            )
+        print(evaluation_table)
+    if data.get("repairs"):
+        repair_table = Table("Repair", "Failure", "Action", "Status", "Attempt", "Error")
+        for item in data["repairs"]:
+            repair_table.add_row(
+                item["repair_id"],
+                item["failure_id"],
+                item["action"],
+                item["status"],
+                str(item["attempt"]),
+                item["error"] or "",
+            )
+        print(repair_table)
 
 
 @app.command()

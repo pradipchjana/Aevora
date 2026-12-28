@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
-import fcntl
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -19,7 +20,7 @@ _MODEL_TYPES = {"ScriptDocument": ScriptDocument, "SceneManifest": SceneManifest
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _encode(value: Any) -> Any:
@@ -205,6 +206,35 @@ class ProjectStore:
                     error TEXT,
                     PRIMARY KEY(project_id, request_hash)
                 );
+                CREATE TABLE IF NOT EXISTS evaluations (
+                    evaluation_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    input_hash TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    result_json TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS repair_attempts (
+                    repair_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    evaluation_id TEXT NOT NULL,
+                    failure_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    scene_id TEXT,
+                    asset_id TEXT,
+                    status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL,
+                    previous_hash TEXT,
+                    current_hash TEXT,
+                    reason TEXT NOT NULL,
+                    error TEXT,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_evaluation_project ON evaluations(project_id, started_at);
+                CREATE INDEX IF NOT EXISTS idx_repairs_project ON repair_attempts(project_id, started_at);
                 CREATE INDEX IF NOT EXISTS idx_composition_project
                     ON compositions(project_id, started_at);
                 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, event_id);
@@ -348,12 +378,53 @@ class ProjectStore:
                     "asset.recovered",
                     {"request_hash": row["request_hash"]},
                 )
+            evaluation_rows = db.execute(
+                "SELECT evaluation_id FROM evaluations WHERE project_id=? AND status='running'",
+                (project_id,),
+            ).fetchall()
+            for row in evaluation_rows:
+                db.execute(
+                    "UPDATE evaluations SET status='pending' WHERE evaluation_id=?",
+                    (row["evaluation_id"],),
+                )
+                self._event(
+                    db,
+                    project_id,
+                    None,
+                    "evaluation",
+                    "evaluation.recovered",
+                    {"evaluation_id": row["evaluation_id"]},
+                )
+            repair_rows = db.execute(
+                "SELECT repair_id FROM repair_attempts WHERE project_id=? AND status='running'",
+                (project_id,),
+            ).fetchall()
+            for row in repair_rows:
+                db.execute(
+                    "UPDATE repair_attempts SET status='pending',error=? WHERE repair_id=?",
+                    ("Recovered after interrupted process", row["repair_id"]),
+                )
+                self._event(
+                    db,
+                    project_id,
+                    None,
+                    "repair",
+                    "repair.recovered",
+                    {"repair_id": row["repair_id"]},
+                )
             db.execute(
                 "UPDATE runs SET status='interrupted',finished_at=? "
                 "WHERE project_id=? AND status='running'",
                 (_now(), project_id),
             )
-        return len(rows) + len(render_rows) + len(composition_rows) + len(asset_rows)
+        return (
+            len(rows)
+            + len(render_rows)
+            + len(composition_rows)
+            + len(asset_rows)
+            + len(evaluation_rows)
+            + len(repair_rows)
+        )
 
     def asset(self, project_id: str, asset_id: str) -> dict[str, Any] | None:
         with self._connect() as db:
@@ -803,6 +874,189 @@ class ProjectStore:
             )
             self._event(db, project_id, run_id, scene_id, "scene.failed", {"error": error})
 
+    def cached_evaluation(self, project_id: str, input_hash: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM evaluations WHERE project_id=? AND input_hash=? AND status IN ('pass','warning','needs_repair','failed') ORDER BY started_at DESC LIMIT 1",
+                (project_id, input_hash),
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["result"] = loads(result.pop("result_json"))
+        return result
+
+    def begin_evaluation(self, evaluation_id: str, project_id: str, input_hash: str) -> None:
+        now = _now()
+        with self._transaction() as db:
+            db.execute(
+                "INSERT INTO evaluations(evaluation_id,project_id,input_hash,status,score,result_json,started_at,finished_at) "
+                "VALUES(?,?,?,'running',0,'{}',?,NULL)",
+                (evaluation_id, project_id, input_hash, now),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "evaluation",
+                "evaluation.started",
+                {"evaluation_id": evaluation_id, "input_hash": input_hash},
+            )
+
+    def finish_evaluation(
+        self, evaluation_id: str, project_id: str, status: str, score: int, result: dict[str, Any]
+    ) -> None:
+        now = _now()
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE evaluations SET input_hash=?,status=?,score=?,result_json=?,finished_at=? WHERE evaluation_id=?",
+                (result.get("input_hash"), status, score, dumps(result), now, evaluation_id),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "evaluation",
+                "evaluation.completed",
+                {"evaluation_id": evaluation_id, "status": status, "score": score},
+            )
+
+    def fail_evaluation(self, evaluation_id: str, project_id: str, error: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE evaluations SET status='failed',finished_at=?,result_json=? WHERE evaluation_id=?",
+                (_now(), dumps({"error": error}), evaluation_id),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "evaluation",
+                "evaluation.failed",
+                {"evaluation_id": evaluation_id, "error": error},
+            )
+
+    def begin_repair(
+        self,
+        repair_id: str,
+        project_id: str,
+        evaluation_id: str,
+        failure_id: str,
+        action: str,
+        scene_id: str | None,
+        asset_id: str | None,
+        attempt: int,
+        previous_hash: str | None,
+        reason: str,
+    ) -> None:
+        with self._transaction() as db:
+            db.execute(
+                """INSERT INTO repair_attempts(repair_id,project_id,evaluation_id,failure_id,action,
+                   scene_id,asset_id,status,attempt,previous_hash,current_hash,reason,error,started_at,finished_at)
+                   VALUES(?,?,?,?,?,?,?,'running',?,?,NULL,?,NULL,?,NULL)""",
+                (
+                    repair_id,
+                    project_id,
+                    evaluation_id,
+                    failure_id,
+                    action,
+                    scene_id,
+                    asset_id,
+                    attempt,
+                    previous_hash,
+                    reason,
+                    _now(),
+                ),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "repair",
+                "repair.started",
+                {
+                    "repair_id": repair_id,
+                    "failure_id": failure_id,
+                    "action": action,
+                    "scene_id": scene_id,
+                    "attempt": attempt,
+                    "reason": reason,
+                },
+            )
+
+    def finish_repair(
+        self,
+        repair_id: str,
+        project_id: str,
+        status: str,
+        current_hash: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE repair_attempts SET status=?,current_hash=?,error=?,finished_at=? WHERE repair_id=?",
+                (status, current_hash, error, _now(), repair_id),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "repair",
+                f"repair.{status}",
+                {"repair_id": repair_id, "current_hash": current_hash, "error": error},
+            )
+
+    def repair_attempt_count(
+        self, project_id: str, failure_id: str | None = None, scene_id: str | None = None
+    ) -> int:
+        with self._connect() as db:
+            if scene_id:
+                row = db.execute(
+                    "SELECT COUNT(*) AS count FROM repair_attempts WHERE project_id=? AND scene_id=? AND status!='pending'",
+                    (project_id, scene_id),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT COUNT(*) AS count FROM repair_attempts WHERE project_id=? AND failure_id=? AND status!='pending'",
+                    (project_id, failure_id),
+                ).fetchone()
+        return int(row["count"])
+
+    def pending_repairs(self, project_id: str) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM repair_attempts WHERE project_id=? AND status='pending' ORDER BY started_at",
+                (project_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def resume_repair(self, repair_id: str, project_id: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE repair_attempts SET status='running',error=NULL WHERE repair_id=? AND status='pending'",
+                (repair_id,),
+            )
+            self._event(db, project_id, None, "repair", "repair.resumed", {"repair_id": repair_id})
+
+    def repairs(self, project_id: str) -> list[dict[str, Any]]:
+        self.project(project_id)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM repair_attempts WHERE project_id=? ORDER BY started_at",
+                (project_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def evaluations(self, project_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        self.project(project_id)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT evaluation_id,input_hash,status,score,started_at,finished_at FROM evaluations "
+                "WHERE project_id=? ORDER BY started_at DESC LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def status(self, project_id: str) -> dict[str, Any]:
         self.project(project_id)
         with self._connect() as db:
@@ -835,6 +1089,20 @@ class ProjectStore:
                     (project_id,),
                 )
             ]
+            evaluations = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT evaluation_id,status,score,started_at,finished_at FROM evaluations WHERE project_id=? ORDER BY started_at DESC",
+                    (project_id,),
+                )
+            ]
+            repairs = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT repair_id,failure_id,action,status,attempt,error FROM repair_attempts WHERE project_id=? ORDER BY started_at DESC",
+                    (project_id,),
+                )
+            ]
             events = [
                 dict(r)
                 for r in db.execute(
@@ -848,6 +1116,8 @@ class ProjectStore:
             "render_scenes": render_scenes,
             "compositions": compositions,
             "asset_jobs": asset_jobs,
+            "evaluations": evaluations,
+            "repairs": repairs,
             "recent_events": list(reversed(events)),
         }
 

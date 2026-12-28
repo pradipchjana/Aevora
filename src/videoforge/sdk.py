@@ -416,15 +416,17 @@ class VideoProject:
         self,
         scene_id: str | None = None,
         frame_range: tuple[int, int] | None = None,
+        force: bool = False,
     ) -> list[dict[str, object]]:
         """Render selected scenes or frame ranges and persist scene checkpoints."""
         with self.store.project_lock(self.project_id):
-            return await self._render_locked(scene_id, frame_range)
+            return await self._render_locked(scene_id, frame_range, force)
 
     async def _render_locked(
         self,
         scene_id: str | None,
         frame_range: tuple[int, int] | None,
+        force: bool = False,
     ) -> list[dict[str, object]]:
         self.store.recover_interrupted(self.project_id)
         manifest_path = self.project_dir / "scene_manifest.json"
@@ -438,6 +440,7 @@ class VideoProject:
                 "manifest": manifest_hash,
                 "scene": scene_id,
                 "frames": frame_range,
+                "force": force,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -488,7 +491,7 @@ class VideoProject:
                 }
                 valid_frames: dict[int, dict[str, object]] = {}
                 for index in requested:
-                    record = saved.get(index)
+                    record = None if force else saved.get(index)
                     if not record:
                         continue
                     path = Path(str(record["output_path"]))

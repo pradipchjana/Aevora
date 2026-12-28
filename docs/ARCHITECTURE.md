@@ -50,3 +50,14 @@ Image and music generation contracts fail explicitly because no local models
 were available to verify. Imported music and generated narration can be passed
 to the compositor; image-to-scene assignment and automatic asset planning
 remain future work.
+
+## Evaluation and repair boundary (v0.6)
+
+`videoforge.evaluator` runs deterministic manifest, PNG frame, asset hash/media,
+WAV, and optional ffprobe checks. Results are structured, scored with severity
+penalties, and stored in `evaluations`; repair decisions are stored separately
+in `repair_attempts`. The service uses the existing project renderer,
+narration provider, and compositor for narrowly scoped repairs. It does not
+create another workflow engine. An optional Ollama vision adapter checks the
+model's declared vision capability before submitting a sampled frame. Vision
+evidence is low trust and cannot automatically trigger repair.

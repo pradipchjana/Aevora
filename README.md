@@ -130,7 +130,7 @@ The database stores workflow state, not generated media blobs. Stage artefacts r
 - macOS `say` narration adapter and imported music assets
 - Explicit unavailable-provider checks for image and music generation
 
-Not yet implemented: local image/music generation adapters and autonomous revision loops.
+Not yet implemented: local image/music generation backends and autonomous scene-manifest revision.
 
 ## Design rules
 
@@ -139,3 +139,22 @@ Not yet implemented: local image/music generation adapters and autonomous revisi
 3. Every stage writes a durable artefact.
 4. Model providers and media tools are replaceable adapters.
 5. Never regenerate the entire project when one scene needs revision.
+
+## Evaluate and repair output (v0.6)
+
+Evaluate deterministic manifest, rendered frame, asset, audio, and optional MP4 checks:
+
+```bash
+videoforge evaluate <project-id>
+videoforge evaluate <project-id> --scene scene_001
+videoforge evaluate <project-id> --assets
+videoforge evaluate <project-id> --video
+videoforge repair <project-id> --resume
+videoforge quality-report <project-id>
+videoforge status <project-id>
+```
+
+Evaluation reports and repair attempts are persisted in the project SQLite runtime. Repairs
+are limited to isolated scene rerender, narration regeneration, and recomposition actions;
+unavailable providers and manifest edits are reported for manual action. See
+[Autonomous evaluator](docs/EVALUATOR.md) for checks, scoring, policy, and limitations.

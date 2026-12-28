@@ -1,0 +1,29 @@
+{
+  "evaluation_id": "example-evaluation-id",
+  "project_id": "black-hole-explainer",
+  "status": "needs_repair",
+  "score": 70,
+  "checks": [
+    {
+      "name": "scene_002.frame_000004.black",
+      "passed": false,
+      "severity": "high",
+      "reason": "Frame is nearly black",
+      "evidence": {
+        "path": "workspace/black-hole-explainer/scenes/scene_002/frames/frame_000004.png",
+        "dark_pixel_fraction": 0.995
+      },
+      "category": "visual_quality_issue"
+    }
+  ],
+  "failures": [
+    {
+      "failure_id": "example-failure-id",
+      "scene_id": "scene_002",
+      "category": "visual_quality_issue",
+      "severity": "high",
+      "suggested_action": "rerender_scene",
+      "automatic": true
+    }
+  ]
+}
