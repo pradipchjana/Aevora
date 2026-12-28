@@ -1,4 +1,5 @@
 """SQLite-backed project, stage, checkpoint and event persistence."""
+
 from __future__ import annotations
 
 import json
@@ -157,6 +158,22 @@ class ProjectStore:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (project_id, scene_id, input_hash, frame_index)
                 );
+                CREATE TABLE IF NOT EXISTS compositions (
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    job_id TEXT NOT NULL,
+                    input_hash TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    inputs_json TEXT NOT NULL,
+                    output_path TEXT NOT NULL,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    output_json TEXT,
+                    error TEXT,
+                    PRIMARY KEY(project_id, job_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_composition_project
+                    ON compositions(project_id, started_at);
                 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, event_id);
             """)
 
@@ -176,7 +193,6 @@ class ProjectStore:
             (project_id, run_id, stage, event_type, dumps(payload or {}), _now()),
         )
 
-
     @contextmanager
     def project_lock(self, project_id: str) -> Iterator[None]:
         """Prevent two local processes from mutating one project at the same time."""
@@ -184,6 +200,7 @@ class ProjectStore:
         lock_dir = self.database.parent / "locks"
         lock_dir.mkdir(parents=True, exist_ok=True)
         import hashlib
+
         lock_name = hashlib.sha256(project_id.encode("utf-8")).hexdigest() + ".lock"
         with (lock_dir / lock_name).open("a+") as handle:
             try:
@@ -264,18 +281,122 @@ class ProjectStore:
                     ("Recovered after interrupted process", project_id, row["scene_id"]),
                 )
                 self._event(db, project_id, None, row["scene_id"], "scene.recovered")
+            composition_rows = db.execute(
+                "SELECT job_id FROM compositions WHERE project_id=? AND status='running'",
+                (project_id,),
+            ).fetchall()
+            for row in composition_rows:
+                db.execute(
+                    "UPDATE compositions SET status='pending',error=? WHERE project_id=? AND job_id=?",
+                    ("Recovered after interrupted process", project_id, row["job_id"]),
+                )
+                self._event(
+                    db,
+                    project_id,
+                    None,
+                    "composition",
+                    "composition.recovered",
+                    {"job_id": row["job_id"]},
+                )
             db.execute(
                 "UPDATE runs SET status='interrupted',finished_at=? "
                 "WHERE project_id=? AND status='running'",
                 (_now(), project_id),
             )
-        return len(rows) + len(render_rows)
+        return len(rows) + len(render_rows) + len(composition_rows)
+
+    def begin_composition(
+        self,
+        project_id: str,
+        job_id: str,
+        input_hash: str,
+        config: dict[str, Any],
+        inputs: list[dict[str, Any]],
+        output_path: str,
+        resume: bool = False,
+    ) -> None:
+        now = _now()
+        with self._transaction() as db:
+            existing = db.execute(
+                "SELECT status,input_hash,output_json FROM compositions WHERE project_id=? AND job_id=?",
+                (project_id, job_id),
+            ).fetchone()
+            if (
+                existing
+                and existing["input_hash"] == input_hash
+                and resume
+                and existing["status"] == "completed"
+            ):
+                return
+            db.execute(
+                """INSERT INTO compositions(project_id,job_id,input_hash,status,config_json,
+                   inputs_json,output_path,started_at,finished_at,output_json,error)
+                   VALUES(?,?,?,'running',?,?,?, ?,NULL,NULL,NULL)
+                   ON CONFLICT(project_id,job_id) DO UPDATE SET input_hash=excluded.input_hash,
+                   status='running',config_json=excluded.config_json,inputs_json=excluded.inputs_json,
+                   output_path=excluded.output_path,started_at=excluded.started_at,
+                   finished_at=NULL,output_json=NULL,error=NULL""",
+                (project_id, job_id, input_hash, dumps(config), dumps(inputs), output_path, now),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "composition",
+                "composition.started",
+                {"job_id": job_id, "input_hash": input_hash, "inputs": inputs},
+            )
+
+    def finish_composition(self, project_id: str, job_id: str, output: dict[str, Any]) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE compositions SET status='completed',finished_at=?,output_json=?,error=NULL "
+                "WHERE project_id=? AND job_id=?",
+                (_now(), dumps(output), project_id, job_id),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "composition",
+                "composition.completed",
+                {"job_id": job_id, **output},
+            )
+
+    def fail_composition(self, project_id: str, job_id: str, error: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE compositions SET status='failed',finished_at=?,error=? "
+                "WHERE project_id=? AND job_id=?",
+                (_now(), error, project_id, job_id),
+            )
+            self._event(
+                db,
+                project_id,
+                None,
+                "composition",
+                "composition.failed",
+                {"job_id": job_id, "error": error},
+            )
+
+    def composition(self, project_id: str, job_id: str = "default") -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM compositions WHERE project_id=? AND job_id=?", (project_id, job_id)
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["config"] = loads(result.pop("config_json"))
+        result["inputs"] = loads(result.pop("inputs_json"))
+        output_json = result.pop("output_json")
+        result["output"] = loads(output_json) if output_json else None
+        return result
 
     def checkpoint(self, project_id: str, stage: str, input_hash: str) -> dict[str, Any] | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT input_hash,state_json FROM checkpoints "
-                "WHERE project_id=? AND stage_name=?",
+                "SELECT input_hash,state_json FROM checkpoints WHERE project_id=? AND stage_name=?",
                 (project_id, stage),
             ).fetchone()
         if row is None or row["input_hash"] != input_hash:
@@ -283,7 +404,11 @@ class ProjectStore:
         return loads(row["state_json"])
 
     def record_stage_cached(
-        self, project_id: str, run_id: str, stage: str, input_hash: str,
+        self,
+        project_id: str,
+        run_id: str,
+        stage: str,
+        input_hash: str,
     ) -> None:
         with self._transaction() as db:
             self._event(db, project_id, run_id, stage, "stage.cached", {"input_hash": input_hash})
@@ -305,14 +430,20 @@ class ProjectStore:
                     status='running',input_hash=excluded.input_hash,
                     attempt=excluded.attempt,run_id=excluded.run_id,
                     started_at=excluded.started_at,finished_at=NULL,error=NULL""",
-                (project_id, stage, "running", input_hash, attempt, run_id, now))
+                (project_id, stage, "running", input_hash, attempt, run_id, now),
+            )
             self._event(
-                db, project_id, run_id, stage, "stage.started",
+                db,
+                project_id,
+                run_id,
+                stage,
+                "stage.started",
                 {"attempt": attempt, "input_hash": input_hash},
             )
 
-    def complete_stage(self, project_id: str, run_id: str, stage: str,
-                       input_hash: str, state: dict[str, Any]) -> None:
+    def complete_stage(
+        self, project_id: str, run_id: str, stage: str, input_hash: str, state: dict[str, Any]
+    ) -> None:
         now = _now()
         with self._transaction() as db:
             db.execute(
@@ -338,7 +469,6 @@ class ProjectStore:
             )
             self._event(db, project_id, run_id, stage, "stage.failed", {"error": error})
 
-
     def block_stage(self, project_id: str, run_id: str, stage: str, reason: str) -> None:
         """Persist an explicit prerequisite or approval blocker."""
         with self._transaction() as db:
@@ -350,14 +480,17 @@ class ProjectStore:
             self._event(db, project_id, run_id, stage, "stage.blocked", {"reason": reason})
 
     def begin_render_scene(
-        self, project_id: str, run_id: str, scene_id: str, input_hash: str,
+        self,
+        project_id: str,
+        run_id: str,
+        scene_id: str,
+        input_hash: str,
         renderer_hash: str,
     ) -> None:
         now = _now()
         with self._transaction() as db:
             row = db.execute(
-                "SELECT input_hash,attempt FROM render_scenes "
-                "WHERE project_id=? AND scene_id=?",
+                "SELECT input_hash,attempt FROM render_scenes WHERE project_id=? AND scene_id=?",
                 (project_id, scene_id),
             ).fetchone()
             attempt = (row["attempt"] if row else 0) + 1
@@ -370,17 +503,33 @@ class ProjectStore:
                     input_hash=excluded.input_hash,renderer_hash=excluded.renderer_hash,
                     status='running',attempt=excluded.attempt,started_at=excluded.started_at,
                     finished_at=NULL,error=NULL,output_json=NULL""",
-                (project_id, scene_id, input_hash, renderer_hash, "running", attempt,
-                 now, None, None, None),
+                (
+                    project_id,
+                    scene_id,
+                    input_hash,
+                    renderer_hash,
+                    "running",
+                    attempt,
+                    now,
+                    None,
+                    None,
+                    None,
+                ),
             )
             self._event(
-                db, project_id, run_id, scene_id, "scene.started",
-                {"attempt": attempt, "input_hash": input_hash,
-                 "renderer_hash": renderer_hash},
+                db,
+                project_id,
+                run_id,
+                scene_id,
+                "scene.started",
+                {"attempt": attempt, "input_hash": input_hash, "renderer_hash": renderer_hash},
             )
 
     def rendered_frames(
-        self, project_id: str, scene_id: str, input_hash: str,
+        self,
+        project_id: str,
+        scene_id: str,
+        input_hash: str,
     ) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute(
@@ -391,13 +540,17 @@ class ProjectStore:
         return [dict(row) for row in rows]
 
     def record_rendered_frame(
-        self, project_id: str, scene_id: str, input_hash: str,
-        frame_index: int, output_path: str, sha256: str,
+        self,
+        project_id: str,
+        scene_id: str,
+        input_hash: str,
+        frame_index: int,
+        output_path: str,
+        sha256: str,
     ) -> None:
         with self._transaction() as db:
             current = db.execute(
-                "SELECT input_hash,status FROM render_scenes "
-                "WHERE project_id=? AND scene_id=?",
+                "SELECT input_hash,status FROM render_scenes WHERE project_id=? AND scene_id=?",
                 (project_id, scene_id),
             ).fetchone()
             if not current or current["input_hash"] != input_hash or current["status"] != "running":
@@ -413,8 +566,12 @@ class ProjectStore:
             )
 
     def complete_render_scene(
-        self, project_id: str, run_id: str, scene_id: str,
-        input_hash: str, output: dict[str, Any],
+        self,
+        project_id: str,
+        run_id: str,
+        scene_id: str,
+        input_hash: str,
+        output: dict[str, Any],
     ) -> None:
         with self._transaction() as db:
             db.execute(
@@ -425,7 +582,11 @@ class ProjectStore:
             self._event(db, project_id, run_id, scene_id, "scene.completed", output)
 
     def fail_render_scene(
-        self, project_id: str, run_id: str, scene_id: str, error: str,
+        self,
+        project_id: str,
+        run_id: str,
+        scene_id: str,
+        error: str,
     ) -> None:
         with self._transaction() as db:
             db.execute(
@@ -439,21 +600,30 @@ class ProjectStore:
         self.project(project_id)
         with self._connect() as db:
             stages = [
-                dict(r) for r in db.execute(
+                dict(r)
+                for r in db.execute(
                     "SELECT * FROM stages WHERE project_id=? ORDER BY rowid",
                     (project_id,),
                 )
             ]
             render_scenes = [
-                dict(r) for r in db.execute(
+                dict(r)
+                for r in db.execute(
                     "SELECT * FROM render_scenes WHERE project_id=? ORDER BY rowid",
                     (project_id,),
                 )
             ]
+            compositions = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM compositions WHERE project_id=? ORDER BY started_at DESC",
+                    (project_id,),
+                )
+            ]
             events = [
-                dict(r) for r in db.execute(
-                    "SELECT * FROM events WHERE project_id=? "
-                    "ORDER BY event_id DESC LIMIT 20",
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM events WHERE project_id=? ORDER BY event_id DESC LIMIT 20",
                     (project_id,),
                 )
             ]
@@ -461,14 +631,14 @@ class ProjectStore:
             "project": self.project(project_id),
             "stages": stages,
             "render_scenes": render_scenes,
+            "compositions": compositions,
             "recent_events": list(reversed(events)),
         }
 
     def events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM events WHERE project_id=? "
-                "ORDER BY event_id DESC LIMIT ?",
+                "SELECT * FROM events WHERE project_id=? ORDER BY event_id DESC LIMIT ?",
                 (project_id, limit),
             ).fetchall()
         return [dict(r) for r in reversed(rows)]

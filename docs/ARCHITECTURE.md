@@ -17,9 +17,8 @@ This proves the SDK's model adapter, agent contracts, orchestration and durable 
 2. Render versioned scene documents with the TypeScript Three.js/Playwright
    backend. Python validates, orchestrates and persists each scene and frame
    in the existing SQLite runtime.
-3. Add FFmpeg encoding after frame generation.
-4. Add asset provider interfaces for image and TTS.
-5. Add evaluator, targeted scene retries and human approval gates.
+3. Add asset provider interfaces for image and TTS.
+4. Add evaluator, targeted scene retries and human approval gates.
 
 ## Rendering boundary (v0.3)
 
@@ -31,3 +30,12 @@ renderer. The renderer builds a Three.js scene, evaluates one or more absolute
 timestamps, and captures PNGs from headless Chromium. Scene and frame metadata
 is stored in the same `ProjectStore` database; no renderer-specific database is
 created.
+
+## Composition boundary (v0.4)
+
+`videoforge.compositor` owns deterministic frame validation, timeline assembly,
+and an FFmpeg adapter. It reads renderer PNGs in manifest scene order and does
+not trigger rendering. FFmpeg command execution is isolated in `ffmpeg.py`;
+composition inputs and settings are fingerprinted and job state plus events are
+stored transactionally in the existing SQLite runtime. The output is validated
+with ffprobe before the job is marked complete.

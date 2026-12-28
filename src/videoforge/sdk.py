@@ -4,11 +4,14 @@ import json
 import math
 import os
 import re
+from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
 from videoforge.agents.scriptwriter import ScriptwriterAgent
 from videoforge.agents.storyboard import StoryboardAgent
+from videoforge.compositor import ComposeConfig, Compositor
+from videoforge.compositor.pipeline import scene_timeline
 from videoforge.core.orchestrator import Orchestrator
 from videoforge.core.persistence import ProjectStore
 from videoforge.core.registry import AgentRegistry
@@ -26,6 +29,97 @@ class VideoProject:
         self.orchestrator = orchestrator
         self.store = store
 
+    def compose(
+        self,
+        output: str | Path | None = None,
+        *,
+        resume: bool = False,
+        config: ComposeConfig | dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        """Encode already rendered scenes. This never invokes the scene renderer."""
+        with self.store.project_lock(self.project_id):
+            return self._compose_locked(output, resume=resume, config=config)
+
+    def _compose_locked(
+        self,
+        output: str | Path | None,
+        *,
+        resume: bool,
+        config: ComposeConfig | dict[str, object] | None,
+    ) -> dict[str, object]:
+        manifest_path = self.project_dir / "scene_manifest.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Scene manifest not found: {manifest_path}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if "sceneId" in manifest:
+            scene_id = manifest["sceneId"]
+            manifest = {
+                "fps": manifest.get("fps", 30),
+                "scenes": [{"id": scene_id, "render": manifest, "fps": manifest.get("fps", 30)}],
+            }
+        project_config = self.project_dir / "compositor.json"
+        options = {}
+        if project_config.is_file():
+            options = json.loads(project_config.read_text(encoding="utf-8"))
+        options.update(asdict(config) if isinstance(config, ComposeConfig) else (config or {}))
+        config = ComposeConfig(**options)
+        for audio_field in ("narration", "music"):
+            audio_path = getattr(config, audio_field)
+            if audio_path and not Path(audio_path).is_absolute():
+                options[audio_field] = str(self.project_dir / audio_path)
+        config = ComposeConfig(**options)
+        timeline = scene_timeline(self.project_dir, manifest)
+        destination = Path(output) if output else self.project_dir / "output" / "final.mp4"
+        if not destination.is_absolute():
+            destination = self.project_dir / destination
+        normalized = asdict(config)
+        inputs = [
+            {
+                "scene_id": item["scene_id"],
+                "frame_paths": [str(p) for p in item["frames"]],
+                "frame_hashes": [sha256_file(p) for p in item["frames"]],
+                "fps": item["fps"],
+                "resolution": item["resolution"],
+                "transition": item["transition"],
+            }
+            for item in timeline
+        ]
+        identity = json.dumps(
+            {
+                "inputs": inputs,
+                "config": normalized,
+                "audio_hashes": {
+                    path: sha256_file(Path(path)) if Path(path).is_file() else "missing"
+                    for path in (config.narration, config.music)
+                    if path
+                },
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        input_hash = hashlib.sha256(identity.encode()).hexdigest()
+        previous = self.store.composition(self.project_id)
+        if (
+            resume
+            and previous
+            and previous["input_hash"] == input_hash
+            and previous["status"] == "completed"
+            and destination.is_file()
+            and sha256_file(destination) == previous["output"].get("sha256")
+        ):
+            return {"status": "cached", **previous["output"]}
+        job_id = "default"
+        self.store.begin_composition(
+            self.project_id, job_id, input_hash, normalized, inputs, str(destination), resume=resume
+        )
+        try:
+            result = Compositor().compose(timeline, destination, config)
+            self.store.finish_composition(self.project_id, job_id, result)
+            return {"status": "completed", "output_path": str(destination), **result}
+        except Exception as exc:
+            self.store.fail_composition(self.project_id, job_id, f"{type(exc).__name__}: {exc}")
+            raise
+
     async def run(self) -> ProjectResult:
         with self.store.project_lock(self.project_id):
             return await self._run_locked()
@@ -36,15 +130,15 @@ class VideoProject:
         state = {"project_id": self.project_id, "user_prompt": self.prompt}
         try:
             result = await self.orchestrator.execute(
-                state, ["scriptwriter", "storyboard"],
-                project_id=self.project_id, run_id=run_id,
+                state,
+                ["scriptwriter", "storyboard"],
+                project_id=self.project_id,
+                run_id=run_id,
             )
 
             script_path = self.project_dir / "script.json"
             manifest_path = self.project_dir / "scene_manifest.json"
-            script_path.write_text(
-                result["script"].model_dump_json(indent=2), encoding="utf-8"
-            )
+            script_path.write_text(result["script"].model_dump_json(indent=2), encoding="utf-8")
             manifest_path.write_text(
                 result["manifest"].model_dump_json(indent=2, by_alias=True),
                 encoding="utf-8",
@@ -74,7 +168,8 @@ class VideoProject:
             raise
 
     def _render_scene_documents(
-        self, requested_scene_id: str | None = None,
+        self,
+        requested_scene_id: str | None = None,
     ) -> list[SceneDocument]:
         manifest_path = self.project_dir / "scene_manifest.json"
         if not manifest_path.is_file():
@@ -116,15 +211,14 @@ class VideoProject:
                 and planned_scene.get("duration_seconds") is not None
                 and abs(document.duration - float(planned_scene["duration_seconds"])) > 1e-6
             ):
-                raise ValueError(
-                    f"Render duration for '{scene_id}' must match duration_seconds"
-                )
+                raise ValueError(f"Render duration for '{scene_id}' must match duration_seconds")
             documents.append(document)
         if requested_scene_id and not documents and not missing:
             raise KeyError(f"No renderable scene found: {requested_scene_id}")
         if missing:
             raise ValueError(
-                "Scenes lack render definitions: " + ", ".join(missing)
+                "Scenes lack render definitions: "
+                + ", ".join(missing)
                 + ". Add versioned scene files at scenes/<scene-id>/scene.json."
             )
         if not documents:
@@ -136,9 +230,7 @@ class VideoProject:
 
     def has_render_scenes(self) -> bool:
         try:
-            raw = json.loads(
-                (self.project_dir / "scene_manifest.json").read_text(encoding="utf-8")
-            )
+            raw = json.loads((self.project_dir / "scene_manifest.json").read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
             return False
         if isinstance(raw, dict) and "sceneId" in raw:
@@ -248,7 +340,8 @@ class VideoProject:
                         valid_frames[index] = record
                 current = next(
                     (
-                        row for row in self.store.status(self.project_id)["render_scenes"]
+                        row
+                        for row in self.store.status(self.project_id)["render_scenes"]
                         if row["scene_id"] == document.scene_id
                     ),
                     None,
@@ -259,11 +352,13 @@ class VideoProject:
                     and current["input_hash"] == input_hash
                     and current["status"] == "completed"
                 ):
-                    results.append({
-                        "scene_id": document.scene_id,
-                        "status": "cached",
-                        "frames": [valid_frames[index] for index in requested],
-                    })
+                    results.append(
+                        {
+                            "scene_id": document.scene_id,
+                            "status": "cached",
+                            "frames": [valid_frames[index] for index in requested],
+                        }
+                    )
                     continue
 
                 active_scene = document.scene_id
@@ -301,14 +396,19 @@ class VideoProject:
                 self.store.complete_render_scene(
                     self.project_id, run_id, document.scene_id, input_hash, output
                 )
-                results.append({
-                    "scene_id": document.scene_id,
-                    "status": "completed",
-                    **output,
-                })
+                results.append(
+                    {
+                        "scene_id": document.scene_id,
+                        "status": "completed",
+                        **output,
+                    }
+                )
                 active_scene = None
             self.store.complete_stage(
-                self.project_id, run_id, "rendering", stage_hash,
+                self.project_id,
+                run_id,
+                "rendering",
+                stage_hash,
                 {"scenes": results},
             )
             self.store.finish_run(self.project_id, run_id, "completed")
@@ -334,12 +434,8 @@ class VideoForge:
         on_stage=None,
     ):
         model = model or os.getenv("OLLAMA_MODEL", "qwen3:8b")
-        base_url = ollama_base_url or os.getenv(
-            "OLLAMA_BASE_URL", "http://localhost:11434"
-        )
-        self.output_dir = Path(
-            output_dir or os.getenv("VIDEOFORGE_WORKSPACE", "./workspace")
-        )
+        base_url = ollama_base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+        self.output_dir = Path(output_dir or os.getenv("VIDEOFORGE_WORKSPACE", "./workspace"))
         self.llm = OllamaProvider(model=model, base_url=base_url)
         self.store = ProjectStore(self.output_dir / ".videoforge" / "runtime.sqlite3")
 

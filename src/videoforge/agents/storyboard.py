@@ -4,6 +4,40 @@ from videoforge.core.agent import Agent
 from videoforge.models import SceneManifest
 
 
+def _normalize_render_aliases(data: dict) -> dict:
+    """Normalize common LLM naming variants into the renderer's strict contract."""
+    for scene in data.get("scenes", []):
+        render = scene.get("render") if isinstance(scene, dict) else None
+        if not isinstance(render, dict):
+            continue
+        for obj in render.get("objects", []):
+            if not isinstance(obj, dict) or not isinstance(obj.get("material"), dict):
+                continue
+            material = obj["material"]
+            if material.get("type") == "emissive":
+                material["type"] = "standard"
+                material.setdefault("emissive", material.get("color", "#ffffff"))
+                material.setdefault("emissiveIntensity", 1.0)
+        for animation in render.get("animations", []):
+            if not isinstance(animation, dict):
+                continue
+            easing = animation.get("easing")
+            aliases = {
+                "easeIn": "ease-in",
+                "easeInQuad": "ease-in",
+                "easeInCubic": "ease-in",
+                "easeOut": "ease-out",
+                "easeOutQuad": "ease-out",
+                "easeOutCubic": "ease-out",
+                "easeInOut": "ease-in-out",
+                "easeInOutQuad": "ease-in-out",
+                "easeInOutCubic": "ease-in-out",
+            }
+            if easing in aliases:
+                animation["easing"] = aliases[easing]
+    return data
+
+
 class StoryboardAgent(Agent):
     name = "storyboard"
 
@@ -69,5 +103,8 @@ Avoid vague visuals and keep object counts small enough to render efficiently.
             system="You are a 3D film director and storyboard artist. Return valid JSON only.",
             prompt=prompt,
         )
-        manifest = SceneManifest.model_validate(json.loads(raw))
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise TypeError("Storyboard provider must return a JSON object")
+        manifest = SceneManifest.model_validate(_normalize_render_aliases(payload))
         return {"manifest": manifest}

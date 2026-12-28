@@ -1,0 +1,6 @@
+{
+  "project_id": "a-cinematic-3d-explainer-about-b-dd16626f",
+  "prompt": "A cinematic 3D explainer about black holes",
+  "status": "planned",
+  "next_step": "Add versioned per-scene render definitions, then run videoforge render <project-id>"
+}

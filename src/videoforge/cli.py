@@ -11,6 +11,65 @@ app = typer.Typer(help="Local-first agentic video generation SDK")
 
 
 @app.command()
+def compose(
+    project_id: str | None = typer.Argument(None),
+    project: str | None = typer.Option(None, "--project", help="Project ID"),
+    output: str | None = typer.Option(
+        None, help="MP4 path (relative paths are inside the project)"
+    ),
+    resume: bool = typer.Option(False, help="Reuse a valid completed composition"),
+    fps: int | None = typer.Option(None, min=1, max=120),
+    width: int | None = typer.Option(None, min=1),
+    height: int | None = typer.Option(None, min=1),
+    crf: int | None = typer.Option(None, min=0, max=51),
+    preset: str | None = typer.Option(None),
+    transition: str | None = typer.Option(None, help="Override manifest: cut, fade or crossfade"),
+    narration: str | None = typer.Option(None),
+    music: str | None = typer.Option(None),
+):
+    """Compose already rendered scene frames into an MP4."""
+    selected = project or project_id
+    if not selected:
+        raise typer.BadParameter("Provide a project ID or --project <project-id>")
+
+    async def run():
+        forge = VideoForge()
+        try:
+            values = {
+                key: value
+                for key, value in {
+                    "fps": fps,
+                    "width": width,
+                    "height": height,
+                    "crf": crf,
+                    "preset": preset,
+                    "transition": transition,
+                    "narration": narration,
+                    "music": music,
+                }.items()
+                if value is not None
+            }
+            result = forge.open(selected).compose(
+                output,
+                resume=resume,
+                config=values or None,
+            )
+        except KeyError as exc:
+            print(f"[red]{exc}[/red]")
+            raise typer.Exit(2)
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            print(f"[red]Composition failed:[/red] {exc}")
+            raise typer.Exit(1) from exc
+        print(f"[green]Composition {result['status']}:[/green] {result.get('output_path', output)}")
+        if "duration" in result:
+            print(
+                f"{result['duration']:.2f}s · {result['resolution'][0]}x{result['resolution'][1]} · {result['fps']} FPS"
+            )
+
+    asyncio.run(run())
+
+
+@app.command()
 def doctor():
     async def check():
         forge = VideoForge()
@@ -21,6 +80,7 @@ def doctor():
         except Exception as exc:
             print(f"[red]Ollama check failed:[/red] {exc}")
             raise typer.Exit(1)
+
     asyncio.run(check())
 
 
@@ -30,15 +90,22 @@ def create(prompt: str, model: str = typer.Option(None, help="Ollama model tag")
         forge = VideoForge(model=model, on_stage=lambda s: print(f"[cyan]{s}[/cyan]"))
         project = await forge.create(prompt)
         print(f"[green]Created project:[/green] {project.project_id}")
-        result = await project.run()
+        try:
+            result = await project.run()
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"[red]Project planning failed:[/red] {exc}")
+            print(f"You can retry planning with: videoforge resume {project.project_id}")
+            raise typer.Exit(1) from exc
         print(f"[green]Project plan created:[/green] {result.project_dir}")
         print(f"Scene manifest: {result.manifest_path}")
+
     asyncio.run(run())
 
 
 @app.command()
 def resume(project_id: str, model: str = typer.Option(None, help="Ollama model tag")):
     """Resume an interrupted project or rendering job."""
+
     async def run():
         forge = VideoForge(model=model, on_stage=lambda s: print(f"[cyan]{s}[/cyan]"))
         try:
@@ -57,6 +124,7 @@ def resume(project_id: str, model: str = typer.Option(None, help="Ollama model t
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"[red]Resume failed:[/red] {exc}")
             raise typer.Exit(1) from exc
+
     asyncio.run(run())
 
 
@@ -93,6 +161,7 @@ def render(
             )
             if result["frames"]:
                 print(f"Frames: {result['frames'][0]['output_path']}")
+
     asyncio.run(run())
 
 
@@ -122,6 +191,13 @@ def status(project_id: str):
                 item["scene_id"], item["status"], str(item["attempt"]), item["error"] or ""
             )
         print(render_table)
+    if data.get("compositions"):
+        composition_table = Table("Job", "Status", "Output", "Error")
+        for item in data["compositions"]:
+            composition_table.add_row(
+                item["job_id"], item["status"], item["output_path"], item["error"] or ""
+            )
+        print(composition_table)
 
 
 @app.command()

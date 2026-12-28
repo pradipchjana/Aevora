@@ -44,6 +44,27 @@ npx playwright install chromium
 See [Three.js rendering](docs/RENDERING.md) for the versioned scene schema,
 project layout, CLI, cache behavior, and troubleshooting.
 
+### Encode an MP4
+
+Install FFmpeg (including `libx264` and `ffprobe`) and compose rendered scenes:
+
+```bash
+# macOS
+brew install ffmpeg
+
+videoforge compose <project-id>
+videoforge compose --project <project-id> --output output/final.mp4 --resume
+videoforge status <project-id>
+```
+
+The default output is `<project-dir>/output/final.mp4`. Composition reads the
+existing scene frame directories and persists job state in the runtime SQLite
+database. See [Video compositor](docs/COMPOSITOR.md) for audio, transitions,
+validation and troubleshooting.
+
+For the complete prompt-to-MP4 procedure, see
+[End-to-end process](docs/VIDEOFORGE_PROCESS.md).
+
 ## Python API
 
 ```python
@@ -94,8 +115,9 @@ The database stores workflow state, not generated media blobs. Stage artefacts r
 - Versioned Three.js scene manifest and deterministic frame evaluation
 - Headless Chromium PNG capture with scene/frame checkpoints and resume
 - CLI render, per-scene selection, frame ranges and rendering status
+- FFmpeg MP4 composition, timeline validation and resumable composition jobs
 
-Not yet implemented: encoded video/FFmpeg output, image diffusion, TTS, music generation and autonomous revision loops. These remain separate milestones.
+Not yet implemented: image diffusion, TTS, music generation and autonomous revision loops. These remain separate milestones.
 
 ## Design rules
 

@@ -129,9 +129,10 @@ frame_range=(0, 60))`; the range is optional.
 - **Scene fails during rendering:** the CLI reports the scene ID and Node or
   browser error; inspect `videoforge events <project-id>` and
   `videoforge status <project-id>`. No success-shaped placeholder is created.
-- **Current scope:** output is PNG frames, not an encoded video. Text uses
+- **Current scope:** rendering output is PNG frames. Encode them with
+  `videoforge compose <project-id>` after a complete render. Text uses
   browser canvas textures, transitions fade to/from the scene background, and
-  there is no configurable post-processing/FFmpeg stage yet. Rendering uses
+  rendering uses
   software WebGL via Playwright Chromium, so throughput depends on scene size
   and host resources.
 

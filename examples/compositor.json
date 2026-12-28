@@ -1,0 +1,12 @@
+{
+  "fps": 30,
+  "crf": 20,
+  "preset": "medium",
+  "transition": "cut",
+  "transition_duration": 0.5,
+  "narration_volume": 1.0,
+  "music_volume": 0.2,
+  "audio_fade_in": 0.4,
+  "audio_fade_out": 0.8,
+  "loop_music": true
+}
