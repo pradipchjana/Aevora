@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 from pydantic import BaseModel, Field
+
+from videoforge.rendering.schema import SceneDocument
 
 
 class ScriptSection(BaseModel):
@@ -26,6 +29,7 @@ class Scene(BaseModel):
     camera_movement: str = "slow dolly"
     objects: list[str] = Field(default_factory=list)
     transition: str = "cut"
+    render: SceneDocument | None = None
 
 
 class SceneManifest(BaseModel):

@@ -14,7 +14,20 @@ This proves the SDK's model adapter, agent contracts, orchestration and durable 
 ## Next milestones
 
 1. Add an explicit workflow graph and stage status persistence in SQLite.
-2. Implement Three.js renderer consuming `scene_manifest.json`.
-3. Add Playwright screenshot/frame capture and FFmpeg encoding.
+2. Render versioned scene documents with the TypeScript Three.js/Playwright
+   backend. Python validates, orchestrates and persists each scene and frame
+   in the existing SQLite runtime.
+3. Add FFmpeg encoding after frame generation.
 4. Add asset provider interfaces for image and TTS.
 5. Add evaluator, targeted scene retries and human approval gates.
+
+## Rendering boundary (v0.3)
+
+The existing storyboard `SceneManifest` remains backward compatible and
+describes planning data. Render-ready scenes use a separate strict Pydantic
+`SceneDocument` (`schemaVersion: "1.0"`). Python validates and fingerprints
+each scene, then sends a JSON request to the compiled strict-TypeScript Node
+renderer. The renderer builds a Three.js scene, evaluates one or more absolute
+timestamps, and captures PNGs from headless Chromium. Scene and frame metadata
+is stored in the same `ProjectStore` database; no renderer-specific database is
+created.

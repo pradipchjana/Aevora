@@ -1,11 +1,12 @@
 # VideoForge
 
-A local-first, extensible agentic SDK for video production. The first milestone generates a structured 3D video plan using a local Ollama model. Rendering is deliberately an adapter boundary: the next milestone connects the scene manifest to a Three.js renderer and FFmpeg.
+A local-first, extensible agentic SDK for video production. VideoForge generates a structured video plan using a local Ollama model and can render versioned 3D scene manifests to PNG frames with Three.js.
 
 ## Requirements
 
 - macOS on Apple Silicon
 - Python 3.12+
+- Node.js 20+ and npm (for rendering)
 - Ollama installed and running
 - A model already pulled locally (`ollama list` shows the exact model tag)
 
@@ -30,6 +31,18 @@ videoforge create "A 45-second 3D explainer about how black holes bend light"
 ```
 
 Generated project files are written beneath `workspace/`.
+
+### Install the rendering backend
+
+```bash
+cd src/videoforge/rendering/node
+npm ci
+npm run build
+npx playwright install chromium
+```
+
+See [Three.js rendering](docs/RENDERING.md) for the versioned scene schema,
+project layout, CLI, cache behavior, and troubleshooting.
 
 ## Python API
 
@@ -78,8 +91,11 @@ The database stores workflow state, not generated media blobs. Stage artefacts r
 - Input-sensitive checkpoint reuse and per-project process locking
 - Local project files and JSON artefacts
 - Mock mode for tests and offline development
+- Versioned Three.js scene manifest and deterministic frame evaluation
+- Headless Chromium PNG capture with scene/frame checkpoints and resume
+- CLI render, per-scene selection, frame ranges and rendering status
 
-Not yet implemented: actual Three.js rendering, image diffusion, TTS, music generation and autonomous revision loops. These are explicit next milestones rather than pretend-working features.
+Not yet implemented: encoded video/FFmpeg output, image diffusion, TTS, music generation and autonomous revision loops. These remain separate milestones.
 
 ## Design rules
 

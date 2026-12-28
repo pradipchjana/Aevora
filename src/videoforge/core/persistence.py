@@ -23,7 +23,10 @@ def _now() -> str:
 
 def _encode(value: Any) -> Any:
     if isinstance(value, BaseModel):
-        return {"__videoforge_model__": value.__class__.__name__, "data": value.model_dump(mode="json")}
+        return {
+            "__videoforge_model__": value.__class__.__name__,
+            "data": value.model_dump(mode="json"),
+        }
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, dict):
@@ -131,14 +134,45 @@ class ProjectStore:
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS render_scenes (
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    scene_id TEXT NOT NULL,
+                    input_hash TEXT NOT NULL,
+                    renderer_hash TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL DEFAULT 0,
+                    started_at TEXT,
+                    finished_at TEXT,
+                    error TEXT,
+                    output_json TEXT,
+                    PRIMARY KEY (project_id, scene_id)
+                );
+                CREATE TABLE IF NOT EXISTS rendered_frames (
+                    project_id TEXT NOT NULL REFERENCES projects(project_id),
+                    scene_id TEXT NOT NULL,
+                    input_hash TEXT NOT NULL,
+                    frame_index INTEGER NOT NULL,
+                    output_path TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, scene_id, input_hash, frame_index)
+                );
                 CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, event_id);
             """)
 
     @staticmethod
-    def _event(db: sqlite3.Connection, project_id: str, run_id: str | None,
-               stage: str | None, event_type: str, payload: dict[str, Any] | None = None) -> None:
+    def _event(
+        db: sqlite3.Connection,
+        project_id: str,
+        run_id: str | None,
+        stage: str | None,
+        event_type: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
         db.execute(
-            "INSERT INTO events(project_id,run_id,stage_name,event_type,payload_json,created_at) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO events("
+            "project_id,run_id,stage_name,event_type,payload_json,created_at"
+            ") VALUES(?,?,?,?,?,?)",
             (project_id, run_id, stage, event_type, dumps(payload or {}), _now()),
         )
 
@@ -164,8 +198,10 @@ class ProjectStore:
     def create_project(self, project_id: str, project_dir: Path, prompt: str) -> None:
         now = _now()
         with self._transaction() as db:
-            db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?)",
-                       (project_id, str(project_dir), prompt, "created", now, now))
+            db.execute(
+                "INSERT INTO projects VALUES(?,?,?,?,?,?)",
+                (project_id, str(project_dir), prompt, "created", now, now),
+            )
             self._event(db, project_id, None, None, "project.created", {"prompt": prompt})
 
     def project(self, project_id: str) -> dict[str, Any]:
@@ -178,88 +214,261 @@ class ProjectStore:
     def start_run(self, project_id: str) -> str:
         run_id, now = uuid4().hex, _now()
         with self._transaction() as db:
-            db.execute("INSERT INTO runs VALUES(?,?,?,?,?)", (run_id, project_id, "running", now, None))
-            db.execute("UPDATE projects SET status='running',updated_at=? WHERE project_id=?", (now, project_id))
+            db.execute(
+                "INSERT INTO runs VALUES(?,?,?,?,?)",
+                (run_id, project_id, "running", now, None),
+            )
+            db.execute(
+                "UPDATE projects SET status='running',updated_at=? WHERE project_id=?",
+                (now, project_id),
+            )
             self._event(db, project_id, run_id, None, "run.started")
         return run_id
 
     def finish_run(self, project_id: str, run_id: str, status: str) -> None:
         now = _now()
         with self._transaction() as db:
-            db.execute("UPDATE runs SET status=?,finished_at=? WHERE run_id=?", (status, now, run_id))
-            db.execute("UPDATE projects SET status=?,updated_at=? WHERE project_id=?", (status, now, project_id))
+            db.execute(
+                "UPDATE runs SET status=?,finished_at=? WHERE run_id=?",
+                (status, now, run_id),
+            )
+            db.execute(
+                "UPDATE projects SET status=?,updated_at=? WHERE project_id=?",
+                (status, now, project_id),
+            )
             self._event(db, project_id, run_id, None, f"run.{status}")
 
     def recover_interrupted(self, project_id: str) -> int:
         """A process that died while a stage was running leaves it safe to retry."""
         with self._transaction() as db:
-            rows = db.execute("SELECT stage_name FROM stages WHERE project_id=? AND status='running'", (project_id,)).fetchall()
+            rows = db.execute(
+                "SELECT stage_name FROM stages WHERE project_id=? AND status='running'",
+                (project_id,),
+            ).fetchall()
             for row in rows:
-                db.execute("UPDATE stages SET status='pending',run_id=NULL,error='Recovered after interrupted process' WHERE project_id=? AND stage_name=?",
-                           (project_id, row["stage_name"]))
+                db.execute(
+                    "UPDATE stages SET status='pending',run_id=NULL,"
+                    "error='Recovered after interrupted process' "
+                    "WHERE project_id=? AND stage_name=?",
+                    (project_id, row["stage_name"]),
+                )
                 self._event(db, project_id, None, row["stage_name"], "stage.recovered")
-            db.execute("UPDATE runs SET status='interrupted',finished_at=? WHERE project_id=? AND status='running'",
-                       (_now(), project_id))
-        return len(rows)
+            render_rows = db.execute(
+                "SELECT scene_id FROM render_scenes WHERE project_id=? AND status='running'",
+                (project_id,),
+            ).fetchall()
+            for row in render_rows:
+                db.execute(
+                    "UPDATE render_scenes SET status='pending',error=? "
+                    "WHERE project_id=? AND scene_id=?",
+                    ("Recovered after interrupted process", project_id, row["scene_id"]),
+                )
+                self._event(db, project_id, None, row["scene_id"], "scene.recovered")
+            db.execute(
+                "UPDATE runs SET status='interrupted',finished_at=? "
+                "WHERE project_id=? AND status='running'",
+                (_now(), project_id),
+            )
+        return len(rows) + len(render_rows)
 
     def checkpoint(self, project_id: str, stage: str, input_hash: str) -> dict[str, Any] | None:
         with self._connect() as db:
-            row = db.execute("SELECT input_hash,state_json FROM checkpoints WHERE project_id=? AND stage_name=?",
-                             (project_id, stage)).fetchone()
+            row = db.execute(
+                "SELECT input_hash,state_json FROM checkpoints "
+                "WHERE project_id=? AND stage_name=?",
+                (project_id, stage),
+            ).fetchone()
         if row is None or row["input_hash"] != input_hash:
             return None
         return loads(row["state_json"])
 
-    def record_stage_cached(self, project_id: str, run_id: str, stage: str, input_hash: str) -> None:
+    def record_stage_cached(
+        self, project_id: str, run_id: str, stage: str, input_hash: str,
+    ) -> None:
         with self._transaction() as db:
             self._event(db, project_id, run_id, stage, "stage.cached", {"input_hash": input_hash})
 
     def begin_stage(self, project_id: str, run_id: str, stage: str, input_hash: str) -> None:
         now = _now()
         with self._transaction() as db:
-            row = db.execute("SELECT status,attempt FROM stages WHERE project_id=? AND stage_name=?",
-                             (project_id, stage)).fetchone()
+            row = db.execute(
+                "SELECT status,attempt FROM stages WHERE project_id=? AND stage_name=?",
+                (project_id, stage),
+            ).fetchone()
             attempt = (row["attempt"] if row else 0) + 1
-            db.execute("""INSERT INTO stages(project_id,stage_name,status,input_hash,attempt,run_id,started_at,finished_at,error)
-                VALUES(?,?,?,?,?,?,?,NULL,NULL) ON CONFLICT(project_id,stage_name) DO UPDATE SET
-                status='running',input_hash=excluded.input_hash,attempt=excluded.attempt,
-                run_id=excluded.run_id,started_at=excluded.started_at,finished_at=NULL,error=NULL""",
+            db.execute(
+                """INSERT INTO stages(
+                    project_id,stage_name,status,input_hash,attempt,run_id,
+                    started_at,finished_at,error
+                ) VALUES(?,?,?,?,?,?,?,NULL,NULL)
+                ON CONFLICT(project_id,stage_name) DO UPDATE SET
+                    status='running',input_hash=excluded.input_hash,
+                    attempt=excluded.attempt,run_id=excluded.run_id,
+                    started_at=excluded.started_at,finished_at=NULL,error=NULL""",
                 (project_id, stage, "running", input_hash, attempt, run_id, now))
-            self._event(db, project_id, run_id, stage, "stage.started", {"attempt": attempt, "input_hash": input_hash})
+            self._event(
+                db, project_id, run_id, stage, "stage.started",
+                {"attempt": attempt, "input_hash": input_hash},
+            )
 
     def complete_stage(self, project_id: str, run_id: str, stage: str,
                        input_hash: str, state: dict[str, Any]) -> None:
         now = _now()
         with self._transaction() as db:
-            db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?) ON CONFLICT(project_id,stage_name)
-                DO UPDATE SET input_hash=excluded.input_hash,state_json=excluded.state_json,created_at=excluded.created_at""",
-                (project_id, stage, input_hash, dumps(state), now))
-            db.execute("UPDATE stages SET status='completed',finished_at=?,error=NULL WHERE project_id=? AND stage_name=?",
-                       (now, project_id, stage))
+            db.execute(
+                """INSERT INTO checkpoints VALUES(?,?,?,?,?)
+                ON CONFLICT(project_id,stage_name) DO UPDATE SET
+                    input_hash=excluded.input_hash,state_json=excluded.state_json,
+                    created_at=excluded.created_at""",
+                (project_id, stage, input_hash, dumps(state), now),
+            )
+            db.execute(
+                "UPDATE stages SET status='completed',finished_at=?,error=NULL "
+                "WHERE project_id=? AND stage_name=?",
+                (now, project_id, stage),
+            )
             self._event(db, project_id, run_id, stage, "stage.completed", {"checkpointed": True})
 
     def fail_stage(self, project_id: str, run_id: str, stage: str, error: str) -> None:
         with self._transaction() as db:
-            db.execute("UPDATE stages SET status='failed',finished_at=?,error=? WHERE project_id=? AND stage_name=?",
-                       (_now(), error, project_id, stage))
+            db.execute(
+                "UPDATE stages SET status='failed',finished_at=?,error=? "
+                "WHERE project_id=? AND stage_name=?",
+                (_now(), error, project_id, stage),
+            )
             self._event(db, project_id, run_id, stage, "stage.failed", {"error": error})
 
 
     def block_stage(self, project_id: str, run_id: str, stage: str, reason: str) -> None:
         """Persist an explicit prerequisite or approval blocker."""
         with self._transaction() as db:
-            db.execute("UPDATE stages SET status='blocked',finished_at=?,error=? WHERE project_id=? AND stage_name=?",
-                       (_now(), reason, project_id, stage))
+            db.execute(
+                "UPDATE stages SET status='blocked',finished_at=?,error=? "
+                "WHERE project_id=? AND stage_name=?",
+                (_now(), reason, project_id, stage),
+            )
             self._event(db, project_id, run_id, stage, "stage.blocked", {"reason": reason})
+
+    def begin_render_scene(
+        self, project_id: str, run_id: str, scene_id: str, input_hash: str,
+        renderer_hash: str,
+    ) -> None:
+        now = _now()
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT input_hash,attempt FROM render_scenes "
+                "WHERE project_id=? AND scene_id=?",
+                (project_id, scene_id),
+            ).fetchone()
+            attempt = (row["attempt"] if row else 0) + 1
+            db.execute(
+                """INSERT INTO render_scenes(
+                    project_id,scene_id,input_hash,renderer_hash,status,attempt,
+                    started_at,finished_at,error,output_json
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(project_id,scene_id) DO UPDATE SET
+                    input_hash=excluded.input_hash,renderer_hash=excluded.renderer_hash,
+                    status='running',attempt=excluded.attempt,started_at=excluded.started_at,
+                    finished_at=NULL,error=NULL,output_json=NULL""",
+                (project_id, scene_id, input_hash, renderer_hash, "running", attempt,
+                 now, None, None, None),
+            )
+            self._event(
+                db, project_id, run_id, scene_id, "scene.started",
+                {"attempt": attempt, "input_hash": input_hash,
+                 "renderer_hash": renderer_hash},
+            )
+
+    def rendered_frames(
+        self, project_id: str, scene_id: str, input_hash: str,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT frame_index,output_path,sha256 FROM rendered_frames "
+                "WHERE project_id=? AND scene_id=? AND input_hash=? ORDER BY frame_index",
+                (project_id, scene_id, input_hash),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def record_rendered_frame(
+        self, project_id: str, scene_id: str, input_hash: str,
+        frame_index: int, output_path: str, sha256: str,
+    ) -> None:
+        with self._transaction() as db:
+            current = db.execute(
+                "SELECT input_hash,status FROM render_scenes "
+                "WHERE project_id=? AND scene_id=?",
+                (project_id, scene_id),
+            ).fetchone()
+            if not current or current["input_hash"] != input_hash or current["status"] != "running":
+                raise RuntimeError(f"Scene render is not active: {scene_id}")
+            db.execute(
+                """INSERT INTO rendered_frames(
+                    project_id,scene_id,input_hash,frame_index,output_path,sha256,created_at
+                ) VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(project_id,scene_id,input_hash,frame_index) DO UPDATE SET
+                    output_path=excluded.output_path,sha256=excluded.sha256,
+                    created_at=excluded.created_at""",
+                (project_id, scene_id, input_hash, frame_index, output_path, sha256, _now()),
+            )
+
+    def complete_render_scene(
+        self, project_id: str, run_id: str, scene_id: str,
+        input_hash: str, output: dict[str, Any],
+    ) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE render_scenes SET status='completed',finished_at=?,error=NULL,"
+                "output_json=? WHERE project_id=? AND scene_id=? AND input_hash=?",
+                (_now(), dumps(output), project_id, scene_id, input_hash),
+            )
+            self._event(db, project_id, run_id, scene_id, "scene.completed", output)
+
+    def fail_render_scene(
+        self, project_id: str, run_id: str, scene_id: str, error: str,
+    ) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE render_scenes SET status='failed',finished_at=?,error=? "
+                "WHERE project_id=? AND scene_id=?",
+                (_now(), error, project_id, scene_id),
+            )
+            self._event(db, project_id, run_id, scene_id, "scene.failed", {"error": error})
 
     def status(self, project_id: str) -> dict[str, Any]:
         self.project(project_id)
         with self._connect() as db:
-            stages = [dict(r) for r in db.execute("SELECT * FROM stages WHERE project_id=? ORDER BY rowid", (project_id,))]
-            events = [dict(r) for r in db.execute("SELECT * FROM events WHERE project_id=? ORDER BY event_id DESC LIMIT 20", (project_id,))]
-        return {"project": self.project(project_id), "stages": stages, "recent_events": list(reversed(events))}
+            stages = [
+                dict(r) for r in db.execute(
+                    "SELECT * FROM stages WHERE project_id=? ORDER BY rowid",
+                    (project_id,),
+                )
+            ]
+            render_scenes = [
+                dict(r) for r in db.execute(
+                    "SELECT * FROM render_scenes WHERE project_id=? ORDER BY rowid",
+                    (project_id,),
+                )
+            ]
+            events = [
+                dict(r) for r in db.execute(
+                    "SELECT * FROM events WHERE project_id=? "
+                    "ORDER BY event_id DESC LIMIT 20",
+                    (project_id,),
+                )
+            ]
+        return {
+            "project": self.project(project_id),
+            "stages": stages,
+            "render_scenes": render_scenes,
+            "recent_events": list(reversed(events)),
+        }
 
     def events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as db:
-            rows = db.execute("SELECT * FROM events WHERE project_id=? ORDER BY event_id DESC LIMIT ?", (project_id, limit)).fetchall()
+            rows = db.execute(
+                "SELECT * FROM events WHERE project_id=? "
+                "ORDER BY event_id DESC LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
         return [dict(r) for r in reversed(rows)]

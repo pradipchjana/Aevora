@@ -29,6 +29,15 @@ Because each stage fingerprint includes the complete accumulated state, a change
 
 A per-project advisory file lock prevents two local processes from executing the same project concurrently. SQLite transactions use `BEGIN IMMEDIATE`; each state transition and event append is atomic. Generated JSON and media artefacts stay in the project directory, while the database stores state snapshots and metadata.
 
+Rendering uses the same database and project lock. `render_scenes` stores a
+scene's current input/renderer fingerprints, attempt and status;
+`rendered_frames` stores each zero-based frame path and SHA-256 hash. A scene
+fingerprint includes its canonical manifest, referenced asset bytes and
+renderer configuration. Valid frame checkpoints are retained across an
+interruption and reused on retry. A changed scene receives a new fingerprint;
+unrelated scene checkpoints are not invalidated. Rendering is also recorded as
+a normal `rendering` workflow stage and append-only scene events.
+
 ## Agent handover
 
 A new process or different agent needs only the project ID, project directory and runtime database. It can inspect `videoforge status` and `videoforge events`, then call `videoforge resume`. No in-memory agent conversation is required to restore completed stages. Provider credentials and model availability remain local runtime configuration and are not stored in checkpoints.
