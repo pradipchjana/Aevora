@@ -1,5 +1,5 @@
 import pytest
-from videoforge.core.registry import AgentRegistry
+from aevora.core.registry import AgentRegistry
 
 
 class Dummy:

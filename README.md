@@ -1,6 +1,6 @@
-# VideoForge
+# Aevora
 
-A local-first, extensible agentic SDK for video production. VideoForge generates a structured video plan using a local Ollama model and can render versioned 3D scene manifests to PNG frames with Three.js.
+A local-first, extensible agentic SDK for video production. Aevora generates a structured video plan using a local Ollama model and can render versioned 3D scene manifests to PNG frames with Three.js.
 
 ## Requirements
 
@@ -13,8 +13,8 @@ A local-first, extensible agentic SDK for video production. VideoForge generates
 ## Install
 
 ```bash
-unzip videoforge-starter.zip
-cd videoforge-starter
+unzip aevora-starter.zip
+cd aevora-starter
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -26,8 +26,8 @@ Set `OLLAMA_MODEL` to the exact tag shown by `ollama list`. The starter reads en
 ```bash
 ollama list
 export OLLAMA_MODEL="<installed-model-tag>"
-videoforge doctor
-videoforge create "A 45-second 3D explainer about how black holes bend light"
+aevora doctor
+aevora create "A 45-second 3D explainer about how black holes bend light"
 ```
 
 Generated project files are written beneath `workspace/`.
@@ -35,7 +35,7 @@ Generated project files are written beneath `workspace/`.
 ### Install the rendering backend
 
 ```bash
-cd src/videoforge/rendering/node
+cd src/aevora/rendering/node
 npm ci
 npm run build
 npx playwright install chromium
@@ -52,16 +52,16 @@ Install FFmpeg (including `libx264` and `ffprobe`) and compose rendered scenes:
 # macOS
 brew install ffmpeg
 
-videoforge compose <project-id>
-videoforge compose --project <project-id> --output output/final.mp4 --resume
-videoforge status <project-id>
+aevora compose <project-id>
+aevora compose --project <project-id> --output output/final.mp4 --resume
+aevora status <project-id>
 
-videoforge providers list
-videoforge providers check
-videoforge generate narration <project-id>
-videoforge generate music <project-id> --file ./music.wav
-videoforge assets list <project-id>
-videoforge assets validate <project-id>
+aevora providers list
+aevora providers check
+aevora generate narration <project-id>
+aevora generate music <project-id> --file ./music.wav
+aevora assets list <project-id>
+aevora assets validate <project-id>
 ```
 
 The default output is `<project-dir>/output/final.mp4`. Composition reads the
@@ -70,19 +70,22 @@ database. See [Video compositor](docs/COMPOSITOR.md) for audio, transitions,
 validation and troubleshooting.
 
 For the complete prompt-to-MP4 procedure, see
-[End-to-end process](docs/VIDEOFORGE_PROCESS.md).
+[End-to-end process](docs/AEVORA_PROCESS.md).
 
 For local multimodal provider setup, generation commands, asset reuse, and
 provider limitations, see [Multimodal providers](docs/PROVIDERS.md).
+
+For a summary of the languages, libraries and local tools used by the project,
+see [Technologies](docs/TECHNOLOGIES.md).
 
 ## Python API
 
 ```python
 import asyncio
-from videoforge import VideoForge
+from aevora import Aevora
 
 async def main():
-    forge = VideoForge(model="qwen3:8b")
+    forge = Aevora(model="qwen3:8b")
     project = await forge.create(
         "A 45-second 3D explainer about how black holes bend light"
     )
@@ -94,20 +97,20 @@ asyncio.run(main())
 
 ## Persistent runtime (v0.2)
 
-The runtime database is stored at `workspace/.videoforge/runtime.sqlite3` (SQLite WAL mode). It contains projects, runs, stage attempts, checkpoints and an append-only event log. Each completed stage saves a serialised snapshot of the accumulated workflow state. The stage input fingerprint is SHA-256 over the stage name and canonical state; a checkpoint is reused only when that fingerprint matches. A changed upstream result therefore invalidates downstream work naturally.
+The runtime database is stored at `workspace/.aevora/runtime.sqlite3` (SQLite WAL mode). It contains projects, runs, stage attempts, checkpoints and an append-only event log. Each completed stage saves a serialised snapshot of the accumulated workflow state. The stage input fingerprint is SHA-256 over the stage name and canonical state; a checkpoint is reused only when that fingerprint matches. A changed upstream result therefore invalidates downstream work naturally.
 
 ```bash
 # Inspect a project's stage state
-videoforge status <project-id>
+aevora status <project-id>
 
 # Inspect its execution history
-videoforge events <project-id> --limit 50
+aevora events <project-id> --limit 50
 
 # Resume; completed, unchanged stages are loaded from SQLite
-videoforge resume <project-id>
+aevora resume <project-id>
 ```
 
-`VideoForge.open(project_id)` reopens a project in Python. `VideoProject.run()` is safe to call again: it recovers stages left in `running` by a previous crashed process, then reuses valid checkpoints. A per-project OS file lock prevents concurrent local runs. Failed stages are retried on the next run; blocked stages can be recorded explicitly through `ProjectStore.block_stage`.
+`Aevora.open(project_id)` reopens a project in Python. `VideoProject.run()` is safe to call again: it recovers stages left in `running` by a previous crashed process, then reuses valid checkpoints. A per-project OS file lock prevents concurrent local runs. Failed stages are retried on the next run; blocked stages can be recorded explicitly through `ProjectStore.block_stage`.
 
 The database stores workflow state, not generated media blobs. Stage artefacts remain in the project directory. Keep the database and project directory together when backing up or moving a project.
 
@@ -145,16 +148,19 @@ Not yet implemented: local image/music generation backends and autonomous scene-
 Evaluate deterministic manifest, rendered frame, asset, audio, and optional MP4 checks:
 
 ```bash
-videoforge evaluate <project-id>
-videoforge evaluate <project-id> --scene scene_001
-videoforge evaluate <project-id> --assets
-videoforge evaluate <project-id> --video
-videoforge repair <project-id> --resume
-videoforge quality-report <project-id>
-videoforge status <project-id>
+aevora evaluate <project-id>
+aevora evaluate <project-id> --scene scene_001
+aevora evaluate <project-id> --assets
+aevora evaluate <project-id> --video
+aevora repair <project-id> --resume
+aevora quality-report <project-id>
+aevora status <project-id>
 ```
 
 Evaluation reports and repair attempts are persisted in the project SQLite runtime. Repairs
 are limited to isolated scene rerender, narration regeneration, and recomposition actions;
 unavailable providers and manifest edits are reported for manual action. See
 [Autonomous evaluator](docs/EVALUATOR.md) for checks, scoring, policy, and limitations.
+
+
+The Python package, CLI, environment variables, and runtime directory use the Aevora name.

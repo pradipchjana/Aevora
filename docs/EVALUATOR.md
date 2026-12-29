@@ -31,7 +31,7 @@ Otherwise a score below `pass_threshold` is `needs_repair`; noncritical failed
 checks produce `warning`; all checks passing produces `pass`.
 
 Default policy is in `EvaluationPolicy` in
-`src/videoforge/evaluator/policies.py`. Project-specific overrides may be
+`src/aevora/evaluator/policies.py`. Project-specific overrides may be
 written to `<project-dir>/evaluation.json`, for example:
 
 ```json
@@ -63,14 +63,14 @@ be fixed before retrying; it is not treated as a transient generation loop.
 ## CLI
 
 ```bash
-videoforge evaluate <project-id>
-videoforge evaluate <project-id> --scene scene_001
-videoforge evaluate <project-id> --assets
-videoforge evaluate <project-id> --video
-videoforge evaluate <project-id> --vision-model <installed-vision-model>
-videoforge repair <project-id> [--scene scene_001] [--resume]
-videoforge quality-report <project-id>
-videoforge status <project-id>
+aevora evaluate <project-id>
+aevora evaluate <project-id> --scene scene_001
+aevora evaluate <project-id> --assets
+aevora evaluate <project-id> --video
+aevora evaluate <project-id> --vision-model <installed-vision-model>
+aevora repair <project-id> [--scene scene_001] [--resume]
+aevora quality-report <project-id>
+aevora status <project-id>
 ```
 
 `evaluate --assets` evaluates indexed assets only. `--video` includes video

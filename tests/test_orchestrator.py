@@ -1,6 +1,6 @@
 import pytest
-from videoforge.core.registry import AgentRegistry
-from videoforge.core.orchestrator import Orchestrator
+from aevora.core.registry import AgentRegistry
+from aevora.core.orchestrator import Orchestrator
 
 
 class AddAgent:

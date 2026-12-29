@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from videoforge import VideoForge
-from videoforge.compositor import ComposeConfig, Compositor
-from videoforge.compositor.pipeline import scene_timeline
+from aevora import Aevora
+from aevora.compositor import ComposeConfig, Compositor
+from aevora.compositor.pipeline import scene_timeline
 
 
 def write_png(path: Path, width=16, height=16, color=(20, 40, 90)):
@@ -130,7 +130,7 @@ def test_fps_transitions_and_optional_audio_command(tmp_path):
 
 
 def test_composition_failure_resume_and_changed_inputs(monkeypatch, tmp_path):
-    forge = VideoForge(output_dir=tmp_path)
+    forge = Aevora(output_dir=tmp_path)
     project_dir = tmp_path / "project"
     project_dir.mkdir()
     forge.store.create_project("project", project_dir, "test")
@@ -151,7 +151,7 @@ def test_composition_failure_resume_and_changed_inputs(monkeypatch, tmp_path):
                 "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
             }
 
-    monkeypatch.setattr("videoforge.sdk.Compositor", FakeCompositor)
+    monkeypatch.setattr("aevora.sdk.Compositor", FakeCompositor)
     video = forge.open("project")
     with pytest.raises(RuntimeError, match="synthetic"):
         video.compose()

@@ -7,7 +7,7 @@ TypeScript Node.js backend that uses Three.js in headless Chromium. Install
 Node.js 20 or newer, then install the renderer dependencies and browser once:
 
 ```bash
-cd src/videoforge/rendering/node
+cd src/aevora/rendering/node
 npm ci
 npm run build
 npx playwright install chromium
@@ -15,7 +15,7 @@ npx playwright install chromium
 
 On Linux, install the system libraries required by Playwright as well:
 `npx playwright install --with-deps chromium`. Rendering fails explicitly when
-Node.js, the compiled backend, or Chromium is unavailable; VideoForge does not
+Node.js, the compiled backend, or Chromium is unavailable; Aevora does not
 write placeholder images.
 
 ## Scene document
@@ -60,19 +60,19 @@ The Python/Node JSON request has this shape:
 The real `scene` field contains the validated document and all defaults; the
 Node response returns the rendered frame indices and PNG paths. Python checks
 PNG signatures and dimensions, computes SHA-256 hashes, and persists paths and
-hashes in the existing `.videoforge/runtime.sqlite3`.
+hashes in the existing `.aevora/runtime.sqlite3`.
 
 ## Render and resume
 
-Register a renderable manifest in a project already known to VideoForge. To try
+Register a renderable manifest in a project already known to Aevora. To try
 the checked-in demo in a fresh workspace, register it once:
 
 ```bash
 python - <<'PY'
 from pathlib import Path
-from videoforge import VideoForge
+from aevora import Aevora
 
-forge = VideoForge()
+forge = Aevora()
 forge.store.create_project(
     "orbital-demo",
     Path("examples/orbital_demo").resolve(),
@@ -94,14 +94,14 @@ workspace/<project-id>/
 Then run:
 
 ```bash
-videoforge render <project-id>
-videoforge render <project-id> --scene orbital-demo
-videoforge render <project-id> --scene orbital-demo --frames 0:60
-videoforge status <project-id>
-videoforge resume <project-id>
+aevora render <project-id>
+aevora render <project-id> --scene orbital-demo
+aevora render <project-id> --scene orbital-demo --frames 0:60
+aevora status <project-id>
+aevora resume <project-id>
 ```
 
-`videoforge render` renders all renderable scenes in manifest order. The frame
+`aevora render` renders all renderable scenes in manifest order. The frame
 range end is exclusive. A project containing only the older storyboard fields
 (narration, visual description and string object labels) is not a renderable
 3D manifest; add per-scene `scene.json` files instead of guessing geometry from
@@ -127,10 +127,10 @@ frame_range=(0, 60))`; the range is optional.
   intentionally preserved; create the versioned scene document described
   above.
 - **Scene fails during rendering:** the CLI reports the scene ID and Node or
-  browser error; inspect `videoforge events <project-id>` and
-  `videoforge status <project-id>`. No success-shaped placeholder is created.
+  browser error; inspect `aevora events <project-id>` and
+  `aevora status <project-id>`. No success-shaped placeholder is created.
 - **Current scope:** rendering output is PNG frames. Encode them with
-  `videoforge compose <project-id>` after a complete render. Text uses
+  `aevora compose <project-id>` after a complete render. Text uses
   browser canvas textures, transitions fade to/from the scene background, and
   rendering uses
   software WebGL via Playwright Chromium, so throughput depends on scene size

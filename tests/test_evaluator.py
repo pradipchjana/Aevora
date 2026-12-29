@@ -7,16 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from videoforge import VideoForge
-from videoforge.evaluator.models import Check, EvaluationResult, Failure
-from videoforge.evaluator.policies import EvaluationPolicy
-from videoforge.evaluator.repair import RepairPlanner
-from videoforge.evaluator.scoring import score_checks
-from videoforge.evaluator.service import EvaluatorService
-from videoforge.evaluator.validators.audio import inspect_audio
-from videoforge.evaluator.validators.frames import validate_scene_frames
-from videoforge.evaluator.validators.png import inspect_frame
-from videoforge.evaluator.validators.video import validate_video
+from aevora import Aevora
+from aevora.evaluator.models import Check, EvaluationResult, Failure
+from aevora.evaluator.policies import EvaluationPolicy
+from aevora.evaluator.repair import RepairPlanner
+from aevora.evaluator.scoring import score_checks
+from aevora.evaluator.service import EvaluatorService
+from aevora.evaluator.validators.audio import inspect_audio
+from aevora.evaluator.validators.frames import validate_scene_frames
+from aevora.evaluator.validators.png import inspect_frame
+from aevora.evaluator.validators.video import validate_video
 
 
 def write_png(path: Path, color: tuple[int, int, int], width: int = 16, height: int = 16):
@@ -36,7 +36,7 @@ def write_png(path: Path, color: tuple[int, int, int], width: int = 16, height: 
 
 
 def make_project(tmp_path, frame_colors=((255, 255, 255), (0, 0, 0))):
-    forge = VideoForge(output_dir=tmp_path)
+    forge = Aevora(output_dir=tmp_path)
     project_dir = tmp_path / "project"
     project_dir.mkdir()
     forge.store.create_project("p1", project_dir, "evaluation fixture")
@@ -192,7 +192,7 @@ async def test_repair_rerenders_only_the_affected_scene_and_verifies_again(tmp_p
 
 
 def test_video_validation_reports_missing_ffprobe(tmp_path, monkeypatch):
-    monkeypatch.setattr("videoforge.evaluator.validators.video.shutil.which", lambda _: None)
+    monkeypatch.setattr("aevora.evaluator.validators.video.shutil.which", lambda _: None)
     output = tmp_path / "present.mp4"
     output.write_bytes(b"not used by mock")
     checks, _ = validate_video(output)
@@ -244,7 +244,7 @@ def test_video_validation_checks_streams_and_fps_with_mocked_ffprobe(tmp_path, m
     output = tmp_path / "video.mp4"
     output.write_bytes(b"synthetic")
     monkeypatch.setattr(
-        "videoforge.evaluator.validators.video.shutil.which", lambda name: "/ffprobe"
+        "aevora.evaluator.validators.video.shutil.which", lambda name: "/ffprobe"
     )
 
     def run(command, **kwargs):
@@ -268,7 +268,7 @@ def test_video_validation_checks_streams_and_fps_with_mocked_ffprobe(tmp_path, m
             "",
         )
 
-    monkeypatch.setattr("videoforge.evaluator.validators.video.subprocess.run", run)
+    monkeypatch.setattr("aevora.evaluator.validators.video.subprocess.run", run)
     checks, info = validate_video(
         output,
         expected_resolution=(1920, 1080),
@@ -289,7 +289,7 @@ async def test_repair_resume_retries_pending_action_and_attempt_limit_blocks_nex
         project, EvaluationPolicy(max_repair_attempts=2, per_scene_attempts=1)
     )
     initial = service.evaluate()
-    from videoforge.evaluator.repair import RepairPlanner
+    from aevora.evaluator.repair import RepairPlanner
 
     action = RepairPlanner().plan(initial)[0]
     project.store.begin_repair(

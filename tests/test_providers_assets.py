@@ -8,16 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from videoforge import VideoForge
-from videoforge.assets import AssetManager
-from videoforge.assets.manager import TransientProviderError
-from videoforge.core.persistence import ProjectStore
-from videoforge.providers.base import MediaResult, ProviderCapabilities
-from videoforge.providers.image.base import ImageRequest
-from videoforge.providers.image.local import LocalImageProvider
-from videoforge.providers.registry import ProviderRegistry
-from videoforge.providers.tts.base import TTSRequest
-from videoforge.providers.tts.local import MacSayTTSProvider
+from aevora import Aevora
+from aevora.assets import AssetManager
+from aevora.assets.manager import TransientProviderError
+from aevora.core.persistence import ProjectStore
+from aevora.providers.base import MediaResult, ProviderCapabilities
+from aevora.providers.image.base import ImageRequest
+from aevora.providers.image.local import LocalImageProvider
+from aevora.providers.registry import ProviderRegistry
+from aevora.providers.tts.base import TTSRequest
+from aevora.providers.tts.local import MacSayTTSProvider
 
 
 class FakeProvider:
@@ -43,7 +43,7 @@ class FakeProvider:
 
 
 def setup_project(tmp_path):
-    store = ProjectStore(tmp_path / ".videoforge/runtime.sqlite3")
+    store = ProjectStore(tmp_path / ".aevora/runtime.sqlite3")
     project_dir = tmp_path / "project"
     project_dir.mkdir()
     store.create_project("p1", project_dir, "test")
@@ -162,7 +162,7 @@ def test_macos_tts_adapter_validates_output_and_reports_duration(monkeypatch, tm
 
 
 def test_scene_narration_is_ordered_and_offered_to_compositor(monkeypatch, tmp_path):
-    forge = VideoForge(output_dir=tmp_path)
+    forge = Aevora(output_dir=tmp_path)
     project_dir = tmp_path / "project"
     project_dir.mkdir()
     forge.store.create_project("project", project_dir, "test")
@@ -213,7 +213,7 @@ def test_scene_narration_is_ordered_and_offered_to_compositor(monkeypatch, tmp_p
                 "sha256": __import__("hashlib").sha256(output.read_bytes()).hexdigest(),
             }
 
-    monkeypatch.setattr("videoforge.sdk.Compositor", FakeCompositor)
+    monkeypatch.setattr("aevora.sdk.Compositor", FakeCompositor)
     video.compose()
     assert observed["narration"] == narration["combined"]["file_path"]
 

@@ -40,11 +40,11 @@ a normal `rendering` workflow stage and append-only scene events.
 
 ## Agent handover
 
-A new process or different agent needs only the project ID, project directory and runtime database. It can inspect `videoforge status` and `videoforge events`, then call `videoforge resume`. No in-memory agent conversation is required to restore completed stages. Provider credentials and model availability remain local runtime configuration and are not stored in checkpoints.
+A new process or different agent needs only the project ID, project directory and runtime database. It can inspect `aevora status` and `aevora events`, then call `aevora resume`. No in-memory agent conversation is required to restore completed stages. Provider credentials and model availability remain local runtime configuration and are not stored in checkpoints.
 
 ## Known boundaries
 
-- Checkpoint serialisation currently supports VideoForge's `ScriptDocument` and `SceneManifest` models plus ordinary JSON-compatible values. Add a registered codec before persisting new custom model types.
+- Checkpoint serialisation currently supports Aevora's `ScriptDocument` and `SceneManifest` models plus ordinary JSON-compatible values. Add a registered codec before persisting new custom model types.
 - A process crash during an agent call causes that stage to run again. Agent calls should therefore be side-effect-free or independently idempotent.
 - The lock uses `fcntl`, appropriate for the project's macOS/Linux local-first target.
 - The database is not a substitute for backing up generated project artefacts.

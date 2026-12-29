@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from videoforge.agents.storyboard import StoryboardAgent
-from videoforge.models import ScriptDocument
+from aevora.agents.storyboard import StoryboardAgent
+from aevora.models import ScriptDocument
 
 
 @pytest.mark.asyncio

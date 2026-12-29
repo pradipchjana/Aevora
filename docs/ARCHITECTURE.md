@@ -1,4 +1,4 @@
-# VideoForge architecture notes
+# Aevora architecture notes
 
 ## MVP boundary
 
@@ -32,7 +32,7 @@ created.
 
 ## Composition boundary (v0.4)
 
-`videoforge.compositor` owns deterministic frame validation, timeline assembly,
+`aevora.compositor` owns deterministic frame validation, timeline assembly,
 and an FFmpeg adapter. It reads renderer PNGs in manifest scene order and does
 not trigger rendering. FFmpeg command execution is isolated in `ffmpeg.py`;
 composition inputs and settings are fingerprinted and job state plus events are
@@ -53,7 +53,7 @@ remain future work.
 
 ## Evaluation and repair boundary (v0.6)
 
-`videoforge.evaluator` runs deterministic manifest, PNG frame, asset hash/media,
+`aevora.evaluator` runs deterministic manifest, PNG frame, asset hash/media,
 WAV, and optional ffprobe checks. Results are structured, scored with severity
 penalties, and stored in `evaluations`; repair decisions are stored separately
 in `repair_attempts`. The service uses the existing project renderer,

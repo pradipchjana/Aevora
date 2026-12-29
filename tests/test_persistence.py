@@ -1,9 +1,9 @@
 import pytest
 
-from videoforge.core.agent import Agent
-from videoforge.core.orchestrator import Orchestrator
-from videoforge.core.persistence import ProjectStore
-from videoforge.core.registry import AgentRegistry
+from aevora.core.agent import Agent
+from aevora.core.orchestrator import Orchestrator
+from aevora.core.persistence import ProjectStore
+from aevora.core.registry import AgentRegistry
 
 
 class CountingAgent(Agent):
@@ -110,7 +110,7 @@ def test_interrupted_running_stage_is_recovered(tmp_path):
 
 
 def test_checkpoint_round_trips_pydantic_agent_outputs(tmp_path):
-    from videoforge.models import ScriptDocument, ScriptSection
+    from aevora.models import ScriptDocument, ScriptSection
 
     store = ProjectStore(tmp_path / "runtime.sqlite3")
     store.create_project("p1", tmp_path, "demo")

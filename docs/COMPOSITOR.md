@@ -6,9 +6,9 @@ Install FFmpeg with H.264 encoding and ffprobe available on `PATH`:
 
 ```bash
 brew install ffmpeg
-videoforge render <project-id>
-videoforge compose <project-id>
-videoforge status <project-id>
+aevora render <project-id>
+aevora compose <project-id>
+aevora status <project-id>
 ```
 
 Output defaults to `<project-dir>/output/final.mp4`. A relative `--output`
@@ -63,12 +63,12 @@ not currently interpreted. Bad frame numbering is an error.
 - **FFmpeg not found:** install with `brew install ffmpeg` and verify `ffmpeg`
   and `ffprobe` are on `PATH`.
 - **No libx264:** install an FFmpeg build that includes the `libx264` encoder.
-- **Missing frames or gaps:** rerun `videoforge render <project-id>`; frame
+- **Missing frames or gaps:** rerun `aevora render <project-id>`; frame
   ranges that do not cover zero through the complete scene cannot be composed.
 - **Duration / resolution validation:** confirm scene frame count, render FPS,
   and render document resolution agree. Output is checked with ffprobe.
-- **Output validation failure:** inspect `videoforge events <project-id>` and
-  `videoforge status <project-id>`, then retry `videoforge compose --resume`.
+- **Output validation failure:** inspect `aevora events <project-id>` and
+  `aevora status <project-id>`, then retry `aevora compose --resume`.
 
 Known limitations: local FFmpeg is required; per-scene transition settings and
 advanced audio ducking are not implemented.

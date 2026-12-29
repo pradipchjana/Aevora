@@ -5,11 +5,11 @@ from shutil import copyfile
 import pytest
 from pydantic import ValidationError
 
-from videoforge import VideoForge
-from videoforge.core.persistence import ProjectStore
-from videoforge.models import SceneManifest
-from videoforge.rendering.backend import ThreeJSRenderer, sha256_file
-from videoforge.rendering.schema import SceneDocument
+from aevora import Aevora
+from aevora.core.persistence import ProjectStore
+from aevora.models import SceneManifest
+from aevora.rendering.backend import ThreeJSRenderer, sha256_file
+from aevora.rendering.schema import SceneDocument
 
 
 def scene_data(scene_id: str = "motion", color: str = "#ff4422") -> dict:
@@ -137,7 +137,7 @@ def test_texture_asset_is_loaded_and_has_project_scoped_paths(tmp_path):
 async def test_render_checkpoints_skip_unchanged_scenes_and_invalidate_only_changed_scene(
     tmp_path,
 ):
-    forge = VideoForge(output_dir=tmp_path)
+    forge = Aevora(output_dir=tmp_path)
     project_dir = tmp_path / "render-project"
     project_dir.mkdir()
     forge.store.create_project("render-project", project_dir, "renderer test")
@@ -233,7 +233,7 @@ def test_interrupted_scene_render_recovers_using_existing_frame_checkpoints(tmp_
 
 @pytest.mark.asyncio
 async def test_non_renderable_storyboard_is_persisted_as_failed_render_stage(tmp_path):
-    forge = VideoForge(output_dir=tmp_path)
+    forge = Aevora(output_dir=tmp_path)
     project_dir = tmp_path / "legacy-project"
     project_dir.mkdir()
     forge.store.create_project("legacy-project", project_dir, "legacy storyboard")
