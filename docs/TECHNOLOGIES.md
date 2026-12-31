@@ -62,3 +62,8 @@ exist, but no local image or music generation backend is claimed as working.
 
 The normal Python dependencies are declared in `pyproject.toml`; exact Node
 package versions and lock data are kept beside the renderer.
+
+GitHub Actions tests the renderer and Python suite on Python 3.12 and 3.13. It
+also rejects tracked local environment files, databases, and generated
+workspace data; test databases and media fixtures are created in temporary
+directories.

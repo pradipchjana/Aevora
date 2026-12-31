@@ -1,6 +1,7 @@
 import json
+import struct
+import zlib
 from pathlib import Path
-from shutil import copyfile
 
 import pytest
 from pydantic import ValidationError
@@ -10,6 +11,24 @@ from aevora.core.persistence import ProjectStore
 from aevora.models import SceneManifest
 from aevora.rendering.backend import ThreeJSRenderer, sha256_file
 from aevora.rendering.schema import SceneDocument
+
+
+def write_texture_png(path: Path, color: tuple[int, int, int]) -> None:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">2I5B", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\0" + bytes(color)))
+        + chunk(b"IEND", b"")
+    )
 
 
 def scene_data(scene_id: str = "motion", color: str = "#ff4422") -> dict:
@@ -115,11 +134,7 @@ def test_renderer_outputs_deterministic_pngs_and_uses_camera_animation(tmp_path)
 
 
 def test_texture_asset_is_loaded_and_has_project_scoped_paths(tmp_path):
-    source = (
-        Path(__file__).parent.parent / "examples" / "orbital_demo" / "scenes"
-        / "orbital-demo" / "frames" / "frame_000000.png"
-    )
-    copyfile(source, tmp_path / "texture.png")
+    write_texture_png(tmp_path / "texture.png", (255, 0, 0))
     data = scene_data()
     data["assets"] = {"surface": "texture.png"}
     data["objects"][0]["material"]["texture"] = "surface"
@@ -143,11 +158,7 @@ async def test_render_checkpoints_skip_unchanged_scenes_and_invalidate_only_chan
     forge.store.create_project("render-project", project_dir, "renderer test")
     first_scene = scene_data("scene-a")
     second_scene = scene_data("scene-b", "#33aaff")
-    texture_source = (
-        Path(__file__).parent.parent / "examples" / "orbital_demo" / "scenes"
-        / "orbital-demo" / "frames" / "frame_000000.png"
-    )
-    copyfile(texture_source, project_dir / "texture.png")
+    write_texture_png(project_dir / "texture.png", (255, 0, 0))
     first_scene["assets"] = {"surface": "texture.png"}
     first_scene["objects"][0]["material"]["texture"] = "surface"
     manifest_path = project_dir / "scene_manifest.json"
@@ -180,11 +191,7 @@ async def test_render_checkpoints_skip_unchanged_scenes_and_invalidate_only_chan
     ]
     assert attempts == [1, 1]
 
-    changed_texture = (
-        Path(__file__).parent.parent / "examples" / "orbital_demo" / "scenes"
-        / "orbital-demo" / "frames" / "frame_000001.png"
-    )
-    copyfile(changed_texture, project_dir / "texture.png")
+    write_texture_png(project_dir / "texture.png", (0, 255, 0))
     dependency_changed = await project.render()
     assert [result["status"] for result in dependency_changed] == ["completed", "cached"]
     rows = {

@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: src/aevora/rendering/node/package-lock.json
+
+      - name: Verify repository-local files are not tracked
+        run: |
+          test -f .env.example
+          python - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          database_file = re.compile(r"\.(?:db|sqlite|sqlite3)(?:-(?:wal|shm|journal))?$", re.I)
+          forbidden = []
+
+          for filename in filter(None, tracked):
+              parts = filename.split("/")
+              basename = parts[-1]
+              if basename == ".env" or (
+                  basename.startswith(".env.") and basename != ".env.example"
+              ):
+                  forbidden.append(filename)
+              elif any(part == ".venv" or part.startswith(".venv-") for part in parts):
+                  forbidden.append(filename)
+              elif parts[0] in {"workspace", "data", "output"}:
+                  forbidden.append(filename)
+              elif database_file.search(basename):
+                  forbidden.append(filename)
+
+          if forbidden:
+              print("Unexpected local environment, database, or generated files:")
+              print("\n".join(forbidden))
+              sys.exit(1)
+          PY
+
+      - name: Install Node renderer dependencies
+        working-directory: src/aevora/rendering/node
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: src/aevora/rendering/node
+
+      - name: Test Node renderer
+        working-directory: src/aevora/rendering/node
+        run: npm test
+
+      - name: Install Python package and test dependencies
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run Python tests
+        run: python -m pytest
