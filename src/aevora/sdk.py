@@ -12,6 +12,7 @@ from uuid import uuid4
 from aevora.agents.scriptwriter import ScriptwriterAgent
 from aevora.agents.storyboard import StoryboardAgent
 from aevora.assets import AssetManager
+from aevora.audio.subtitles import align_audio_text, generate_srt, word_captions
 from aevora.compositor import ComposeConfig, Compositor
 from aevora.compositor.pipeline import scene_timeline
 from aevora.core.orchestrator import Orchestrator
@@ -25,9 +26,25 @@ from aevora.providers.music.local import LocalMusicProvider
 from aevora.providers.ollama import OllamaProvider
 from aevora.providers.registry import ProviderRegistry
 from aevora.providers.tts.base import TTSRequest
+from aevora.providers.tts.kokoro import KokoroTTSProvider
 from aevora.providers.tts.local import MacSayTTSProvider
 from aevora.rendering.backend import ThreeJSRenderer, sha256_file
 from aevora.rendering.schema import SceneDocument
+
+
+def _resolve_composition_output(
+    project_dir: str | Path, output: str | Path | None
+) -> Path:
+    project_root = Path(project_dir).resolve()
+    if output is None:
+        return project_root / "output" / "final.mp4"
+    destination = Path(output).expanduser()
+    if destination.is_absolute():
+        return destination
+    working_directory_path = (Path.cwd() / destination).resolve()
+    if working_directory_path.is_relative_to(project_root):
+        return working_directory_path
+    return project_root / destination
 
 
 class VideoProject:
@@ -47,7 +64,7 @@ class VideoProject:
         path = self.project_dir / "providers.json"
         config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         section = config.get("providers", {}).get(modality, {})
-        default = {"image": "local", "tts": "local-say", "music": "local"}[modality]
+        default = {"image": "local", "tts": "kokoro", "music": "local"}[modality]
         selected = (
             os.getenv(f"AEVORA_{modality.upper()}_PROVIDER")
             or section.get("provider")
@@ -69,7 +86,7 @@ class VideoProject:
         voice: str | None = None,
         language: str | None = None,
         speed: int = 175,
-        sample_rate: int = 22050,
+        sample_rate: int | None = None,
     ) -> dict[str, object]:
         self.store.recover_interrupted(self.project_id)
         selected, model, retries, reuse = self._provider_settings("tts")
@@ -78,6 +95,9 @@ class VideoProject:
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
             voice = settings.get("providers", {}).get("tts", {}).get("voice")
         provider = self._provider_registry().get("tts", provider_id or selected)
+        output_sample_rate = sample_rate or (
+            24000 if provider.provider_id == "kokoro" else 22050
+        )
         if model and provider.model != model:
             raise ValueError(
                 f"Configured TTS model '{model}' is unavailable for provider '{provider.provider_id}'"
@@ -87,7 +107,7 @@ class VideoProject:
             asset = manager.generate(
                 "narration",
                 provider,
-                TTSRequest(text, voice, language, speed, "wav", sample_rate),
+                TTSRequest(text, voice, language, speed, "wav", output_sample_rate),
                 scene_id=scene_id,
                 max_retries=retries,
                 reuse_existing=reuse,
@@ -110,7 +130,7 @@ class VideoProject:
                 manager.generate(
                     "narration",
                     provider,
-                    TTSRequest(narration, voice, language, speed, "wav", sample_rate),
+                    TTSRequest(narration, voice, language, speed, "wav", output_sample_rate),
                     scene_id=scene.get("id"),
                     max_retries=retries,
                     reuse_existing=reuse,
@@ -179,6 +199,63 @@ class VideoProject:
             reuse_existing=reuse,
         )
 
+    def import_sound_effect(
+        self,
+        file: str | Path,
+        *,
+        start_seconds: float,
+        volume: float = 1.0,
+    ) -> dict:
+        if start_seconds < 0:
+            raise ValueError("Sound-effect start time cannot be negative")
+        if not 0 <= volume <= 10:
+            raise ValueError("Sound-effect volume must be between 0 and 10")
+        return self.assets.import_file(
+            file,
+            "sound_effect",
+            generation={"timeline_start": start_seconds, "volume": volume},
+        )
+
+    def generate_subtitles(self, language: str = "en") -> dict[str, object]:
+        manifest_path = self.project_dir / "scene_manifest.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Scene manifest not found: {manifest_path}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        scenes = manifest.get("scenes", [])
+        if not isinstance(scenes, list) or not scenes:
+            raise ValueError("Scene manifest must contain scenes for subtitle alignment")
+        available: dict[str, dict] = {}
+        for record in self.store.assets(self.project_id, "narration"):
+            scene_id = record.get("scene_id")
+            if scene_id and AssetManager.validate_record(record):
+                available[scene_id] = record
+        captions = []
+        offset = 0.0
+        for scene in scenes:
+            scene_id = scene.get("id") or scene.get("sceneId")
+            duration = float(
+                scene.get("duration_seconds", (scene.get("render") or {}).get("duration", 0))
+            )
+            narration = str(scene.get("narration", "")).strip()
+            if narration:
+                record = available.get(scene_id)
+                if not record:
+                    raise FileNotFoundError(
+                        f"No valid narration asset exists for scene '{scene_id}'"
+                    )
+                timings = align_audio_text(record["file_path"], narration, language)
+                captions.extend(word_captions(timings, offset=offset))
+            offset += duration
+        if not captions:
+            raise ValueError("No scene narration was available for subtitle generation")
+        output = self.project_dir / "captions.srt"
+        output.write_text(generate_srt(captions), encoding="utf-8")
+        return {
+            "path": str(output),
+            "caption_count": len(captions),
+            "language": language,
+        }
+
     def _provider_registry(self) -> ProviderRegistry:
         return self.provider_registry
 
@@ -215,6 +292,22 @@ class VideoProject:
         if project_config.is_file():
             options = json.loads(project_config.read_text(encoding="utf-8"))
         options.update(asdict(config) if isinstance(config, ComposeConfig) else (config or {}))
+        if not options.get("sound_effects"):
+            options["sound_effects"] = [
+                {
+                    "path": item["file_path"],
+                    "start": item.get("generation", {}).get("generation", {}).get(
+                        "timeline_start", 0
+                    ),
+                    "volume": item.get("generation", {}).get("generation", {}).get(
+                        "volume", 1.0
+                    ),
+                }
+                for item in self.store.assets(self.project_id, "sound_effect")
+                if AssetManager.validate_record(item)
+            ]
+        if not options.get("subtitles") and (self.project_dir / "captions.srt").is_file():
+            options["subtitles"] = str(self.project_dir / "captions.srt")
         for kind in ("narration", "music"):
             if not options.get(kind):
                 candidates = [
@@ -225,15 +318,24 @@ class VideoProject:
                 if candidates:
                     options[kind] = candidates[-1]["file_path"]
         config = ComposeConfig(**options)
-        for audio_field in ("narration", "music"):
+        for audio_field in ("narration", "music", "subtitles"):
             audio_path = getattr(config, audio_field)
             if audio_path and not Path(audio_path).is_absolute():
                 options[audio_field] = str(self.project_dir / audio_path)
+        options["sound_effects"] = [
+            {
+                **asdict(cue),
+                "path": str(
+                    Path(cue.path)
+                    if Path(cue.path).is_absolute()
+                    else self.project_dir / cue.path
+                ),
+            }
+            for cue in config.sound_effects
+        ]
         config = ComposeConfig(**options)
         timeline = scene_timeline(self.project_dir, manifest)
-        destination = Path(output) if output else self.project_dir / "output" / "final.mp4"
-        if not destination.is_absolute():
-            destination = self.project_dir / destination
+        destination = _resolve_composition_output(self.project_dir, output)
         normalized = asdict(config)
         inputs = [
             {
@@ -252,9 +354,20 @@ class VideoProject:
                 "config": normalized,
                 "audio_hashes": {
                     path: sha256_file(Path(path)) if Path(path).is_file() else "missing"
-                    for path in (config.narration, config.music)
+                    for path in (
+                        config.narration,
+                        config.music,
+                        *(cue.path for cue in config.sound_effects),
+                    )
                     if path
                 },
+                "subtitle_hash": (
+                    sha256_file(Path(config.subtitles))
+                    if config.subtitles and Path(config.subtitles).is_file()
+                    else "missing"
+                    if config.subtitles
+                    else None
+                ),
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -606,6 +719,7 @@ class Aevora:
         self.provider_registry = ProviderRegistry()
         self.provider_registry.register(LocalImageProvider())
         self.provider_registry.register(MacSayTTSProvider())
+        self.provider_registry.register(KokoroTTSProvider())
         self.provider_registry.register(LocalMusicProvider())
 
         registry = AgentRegistry()

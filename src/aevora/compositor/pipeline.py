@@ -13,6 +13,14 @@ from aevora.compositor.ffmpeg import FFmpeg
 
 
 @dataclass(frozen=True)
+class SoundEffectCue:
+    path: str
+    start: float
+    volume: float = 1.0
+    duration: float | None = None
+
+
+@dataclass(frozen=True)
 class ComposeConfig:
     fps: int | None = None
     width: int | None = None
@@ -28,6 +36,23 @@ class ComposeConfig:
     audio_fade_in: float = 0.0
     audio_fade_out: float = 0.0
     loop_music: bool = True
+    sound_effects: tuple[SoundEffectCue, ...] = ()
+    duck_music: bool = True
+    loudness_target_lufs: float | None = -16.0
+    true_peak_db: float = -1.5
+    loudness_range: float = 11.0
+    subtitles: str | None = None
+    subtitle_mode: str = "track"
+
+    def __post_init__(self):
+        object.__setattr__(
+            self,
+            "sound_effects",
+            tuple(
+                cue if isinstance(cue, SoundEffectCue) else SoundEffectCue(**cue)
+                for cue in self.sound_effects
+            ),
+        )
 
 
 def png_dimensions(path: Path) -> tuple[int, int]:
@@ -145,6 +170,14 @@ class Compositor:
             raise ValueError("Audio fade duration cannot exceed the video duration")
         if config.transition not in (None, "cut", "fade", "crossfade"):
             raise ValueError("Transition must be cut, fade or crossfade")
+        if config.loudness_target_lufs is not None and not -36 <= config.loudness_target_lufs <= -5:
+            raise ValueError("Loudness target must be between -36 and -5 LUFS")
+        if not -9 <= config.true_peak_db <= 0:
+            raise ValueError("True-peak target must be between -9 and 0 dBTP")
+        if not 1 <= config.loudness_range <= 20:
+            raise ValueError("Loudness range must be between 1 and 20 LU")
+        if config.subtitle_mode not in {"track", "burn"}:
+            raise ValueError("Subtitle mode must be 'track' or 'burn'")
         self.ffmpeg.check()
         fps = config.fps or timeline[0]["fps"]
         width = config.width or timeline[0]["resolution"][0]
@@ -169,15 +202,40 @@ class Compositor:
                 "-i",
                 str(scene["frames"][0].parent / "frame_%06d.png"),
             ]
-        audio_indices = []
-        for path, loop in ((config.narration, False), (config.music, config.loop_music)):
+        audio_inputs: list[tuple[str, str, bool, SoundEffectCue | None]] = []
+        for name, path, loop in (
+            ("narration", config.narration, False),
+            ("music", config.music, config.loop_music),
+        ):
             if path:
                 if not Path(path).is_file():
                     raise FileNotFoundError(f"Audio file not found: {path}")
                 if loop:
                     args += ["-stream_loop", "-1"]
                 args += ["-i", path]
-                audio_indices.append(len(timeline) + len(audio_indices))
+                audio_inputs.append((name, path, loop, None))
+        for cue in config.sound_effects:
+            if not Path(cue.path).is_file():
+                raise FileNotFoundError(f"Sound-effect file not found: {cue.path}")
+            if cue.start >= duration_total:
+                raise ValueError(f"Sound-effect start time exceeds video duration: {cue.start}")
+            if cue.start < 0 or not 0 <= cue.volume <= 10:
+                raise ValueError("Sound-effect start and volume are out of range")
+            if cue.duration is not None and cue.duration <= 0:
+                raise ValueError("Sound-effect duration must be positive")
+            args += ["-i", cue.path]
+            audio_inputs.append(("sound_effect", cue.path, False, cue))
+        subtitle_input = None
+        subtitle_path = None
+        if config.subtitles:
+            subtitle_path = Path(config.subtitles)
+            if not subtitle_path.is_file():
+                raise FileNotFoundError(f"Subtitle file not found: {subtitle_path}")
+            if config.subtitle_mode == "burn":
+                self.ffmpeg.check_filter("subtitles")
+            else:
+                subtitle_input = len(timeline) + len(audio_inputs)
+                args += ["-i", str(subtitle_path)]
         filters = []
         trans = config.transition or next(
             (scene["transition"] for scene in timeline[1:] if scene["transition"] != "cut"),
@@ -220,26 +278,96 @@ class Compositor:
             joins = "".join(f"[{name}]" for name in names)
             filters.append(f"{joins}concat=n={len(names)}:v=1:a=0[outv]")
         output_label = "[outv]"
-        if audio_indices:
-            tracks = []
-            for n, index in enumerate(audio_indices):
-                volume = (
-                    config.narration_volume if n == 0 and config.narration else config.music_volume
+        if config.subtitles and config.subtitle_mode == "burn":
+            escaped_path = (
+                str(subtitle_path.resolve())
+                .replace("\\", "\\\\")
+                .replace(":", "\\:")
+                .replace("'", "\\'")
+                .replace(",", "\\,")
+                .replace(";", "\\;")
+                .replace("[", "\\[")
+                .replace("]", "\\]")
+            )
+            filters.append(
+                f"{output_label}subtitles=filename='{escaped_path}':"
+                "force_style='FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,"
+                "OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=120'"
+                "[captioned]"
+            )
+            output_label = "[captioned]"
+        if audio_inputs:
+            tracks: dict[str, str] = {}
+            for index, (name, _path, _loop, cue) in enumerate(audio_inputs, start=len(timeline)):
+                label = (
+                    f"fx{index - len(timeline)}"
+                    if name == "sound_effect"
+                    else f"a{index - len(timeline)}"
                 )
-                label = f"a{n}"
+                if name == "narration":
+                    filters.append(
+                        f"[{index}:a]volume={config.narration_volume},"
+                        f"atrim=duration={duration_total},asetpts=PTS-STARTPTS[{label}]"
+                    )
+                elif name == "music":
+                    filters.append(
+                        f"[{index}:a]volume={config.music_volume},"
+                        f"atrim=duration={duration_total},asetpts=PTS-STARTPTS[{label}]"
+                    )
+                else:
+                    assert cue is not None
+                    trim = f",atrim=duration={cue.duration}" if cue.duration else ""
+                    delay_ms = round(cue.start * 1000)
+                    filters.append(
+                        f"[{index}:a]volume={cue.volume}{trim},"
+                        f"adelay={delay_ms}:all=1,apad=whole_dur={duration_total},"
+                        f"atrim=duration={duration_total},asetpts=PTS-STARTPTS[{label}]"
+                    )
+                tracks[name + str(index)] = label
+            narration_track = next(
+                (label for name, label in tracks.items() if name.startswith("narration")), None
+            )
+            music_track = next(
+                (label for name, label in tracks.items() if name.startswith("music")), None
+            )
+            if narration_track and music_track and config.duck_music:
+                filters.append(f"[{narration_track}]asplit=2[voice_mix][voice_sidechain]")
                 filters.append(
-                    f"[{index}:a]volume={volume},atrim=duration={sum(s['duration'] for s in timeline)},asetpts=PTS-STARTPTS[{label}]"
+                    f"[{music_track}][voice_sidechain]"
+                    "sidechaincompress=threshold=0.03:ratio=8:attack=20:release=350[ducked_music]"
                 )
-                tracks.append(f"[{label}]")
-            audio_chain = f"{''.join(tracks)}amix=inputs={len(tracks)}:duration=longest:normalize=0,apad,atrim=duration={sum(s['duration'] for s in timeline)}"
+                tracks = {
+                    key: (
+                        "ducked_music"
+                        if label == music_track
+                        else "voice_mix"
+                        if label == narration_track
+                        else label
+                    )
+                    for key, label in tracks.items()
+                }
+            labels = list(tracks.values())
+            audio_chain = (
+                f"{''.join(f'[{label}]' for label in labels)}"
+                f"amix=inputs={len(labels)}:duration=longest:normalize=0,"
+                f"apad,atrim=duration={duration_total}"
+            )
             if config.audio_fade_in > 0:
                 audio_chain += f",afade=t=in:st=0:d={config.audio_fade_in}"
             if config.audio_fade_out > 0:
-                audio_chain += f",afade=t=out:st={max(0, sum(s['duration'] for s in timeline) - config.audio_fade_out)}:d={config.audio_fade_out}"
+                audio_chain += f",afade=t=out:st={max(0, duration_total - config.audio_fade_out)}:d={config.audio_fade_out}"
+            if config.loudness_target_lufs is not None:
+                audio_chain += (
+                    f",loudnorm=I={config.loudness_target_lufs}:TP={config.true_peak_db}:"
+                    f"LRA={config.loudness_range}:print_format=summary"
+                )
             filters.append(f"{audio_chain}[outa]")
             args += ["-filter_complex", ";".join(filters), "-map", output_label, "-map", "[outa]"]
+            args += ["-c:a", "aac", "-b:a", "192k"]
         else:
             args += ["-filter_complex", ";".join(filters), "-map", output_label, "-an"]
+        if subtitle_input is not None:
+            args += ["-map", f"{subtitle_input}:s:0", "-c:s", "mov_text"]
         args += [
             "-r",
             str(fps),
@@ -279,9 +407,18 @@ class Compositor:
             "yuv420p",
         ):
             raise RuntimeError("Output must contain H.264 video in yuv420p format")
+        loudness = None
+        if audio_inputs:
+            loudness = self.ffmpeg.measure_loudness(
+                output,
+                config.loudness_target_lufs or -16.0,
+                config.true_peak_db,
+                config.loudness_range,
+            )
         return {
             "duration": probed["duration"],
             "fps": fps,
             "resolution": [width, height],
             "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "loudness": loudness,
         }

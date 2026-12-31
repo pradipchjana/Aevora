@@ -1,14 +1,17 @@
 import hashlib
 import json
+import math
 import shutil
 import struct
+import subprocess
+import wave
 import zlib
 from pathlib import Path
 
 import pytest
 
 from aevora import Aevora
-from aevora.compositor import ComposeConfig, Compositor
+from aevora.compositor import ComposeConfig, Compositor, SoundEffectCue
 from aevora.compositor.pipeline import scene_timeline
 
 
@@ -94,6 +97,12 @@ def test_fps_transitions_and_optional_audio_command(tmp_path):
         def check(self):
             return "ffmpeg test"
 
+        def check_filter(self, name):
+            assert name == "subtitles"
+
+        def measure_loudness(self, *args, **kwargs):
+            return {"integrated_lufs": -16.0, "true_peak_dbtp": -1.5, "loudness_range_lu": 8.0}
+
         def run(self, args):
             self.args = args
             Path(args[-1]).write_bytes(b"mp4")
@@ -126,7 +135,57 @@ def test_fps_transitions_and_optional_audio_command(tmp_path):
     assert "xfade" in command
     assert "-stream_loop -1" in command
     assert "afade=t=in" in command
+    assert "sidechaincompress" in command
+    assert "loudnorm=I=-16.0:TP=-1.5" in command
     assert "-r 24" in command
+
+
+def test_composition_burns_subtitles_and_places_timed_sound_effects(tmp_path):
+    manifest = project(tmp_path, (2,), fps=2)
+    effect = tmp_path / "bubble.wav"
+    effect.write_bytes(b"audio")
+    subtitles = tmp_path / "captions.srt"
+    subtitles.write_text("1\n00:00:00,000 --> 00:00:00,500\nBubble\n", encoding="utf-8")
+
+    class FakeFFmpeg:
+        args = None
+
+        def check(self):
+            return "ffmpeg test"
+
+        def check_filter(self, _name):
+            return None
+
+        def run(self, args):
+            self.args = args
+            Path(args[-1]).write_bytes(b"mp4")
+
+        def probe(self, _path):
+            return {
+                "duration": 1.0,
+                "fps": "2/1",
+                "resolution": [16, 16],
+                "codec": "h264",
+                "pixel_format": "yuv420p",
+            }
+
+        def measure_loudness(self, *_args, **_kwargs):
+            return {"integrated_lufs": -16.0, "true_peak_dbtp": -1.5, "loudness_range_lu": 8.0}
+
+    fake = FakeFFmpeg()
+    Compositor(fake).compose(
+        scene_timeline(tmp_path, manifest),
+        tmp_path / "final.mp4",
+        ComposeConfig(
+            sound_effects=(SoundEffectCue(str(effect), 0.35, 0.5),),
+            subtitles=str(subtitles),
+            subtitle_mode="burn",
+        ),
+    )
+    command = " ".join(fake.args)
+    assert "adelay=350:all=1" in command
+    assert "subtitles=filename=" in command
+    assert "-c:a aac" in command
 
 
 def test_composition_failure_resume_and_changed_inputs(monkeypatch, tmp_path):
@@ -177,3 +236,63 @@ def test_real_ffmpeg_composition(tmp_path):
     assert output.is_file() and output.stat().st_size > 0
     assert result["resolution"] == [16, 16]
     assert abs(result["duration"] - 2) < 0.6
+
+
+@pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg/ffprobe not installed"
+)
+def test_real_ffmpeg_mixes_tracks_embeds_subtitles_and_normalizes(tmp_path):
+    filters = subprocess.run(
+        [shutil.which("ffmpeg"), "-hide_banner", "-filters"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    required = ("loudnorm", "sidechaincompress")
+    if filters.returncode or not all(name in filters.stdout for name in required):
+        pytest.skip("FFmpeg build lacks required audio filters")
+    manifest = project(tmp_path, (2,), fps=2)
+    paths = {}
+    for name, frequency in (("voice", 440), ("music", 220), ("effect", 880)):
+        path = tmp_path / f"{name}.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(24000)
+            samples = bytearray()
+            for index in range(24000):
+                value = int(4000 * math.sin(2 * math.pi * frequency * index / 24000))
+                samples.extend(value.to_bytes(2, "little", signed=True))
+            audio.writeframes(samples)
+        paths[name] = path
+    subtitles = tmp_path / "captions.srt"
+    subtitles.write_text("1\n00:00:00,000 --> 00:00:00,500\nTest caption\n", encoding="utf-8")
+    result = Compositor().compose(
+        scene_timeline(tmp_path, manifest),
+        tmp_path / "final.mp4",
+        ComposeConfig(
+            narration=str(paths["voice"]),
+            music=str(paths["music"]),
+            sound_effects=(SoundEffectCue(str(paths["effect"]), 0.2, 0.25),),
+            subtitles=str(subtitles),
+        ),
+    )
+    probe = subprocess.run(
+        [
+            shutil.which("ffprobe"),
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name",
+            "-of",
+            "json",
+            str(tmp_path / "final.mp4"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    streams = json.loads(probe.stdout)["streams"]
+    assert any(stream.get("codec_type") == "subtitle" for stream in streams)
+    assert result["loudness"]["integrated_lufs"] < 0
+    assert result["loudness"]["true_peak_dbtp"] <= 0

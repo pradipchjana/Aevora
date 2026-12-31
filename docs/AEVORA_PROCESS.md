@@ -11,7 +11,7 @@ Use Python 3.12 or newer. Install the package and development tools:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e "[dev]"
+pip install -e ".[dev]"
 ```
 
 Install Node.js 20 or newer for the Three.js renderer. Install and build its
@@ -120,7 +120,10 @@ Project-level defaults can be set in
   "music_volume": 0.2,
   "audio_fade_in": 0.4,
   "audio_fade_out": 0.8,
-  "loop_music": true
+  "loop_music": true,
+  "duck_music": true,
+  "loudness_target_lufs": -16,
+  "true_peak_db": -1.5
 }
 ```
 
@@ -129,6 +132,44 @@ can be `cut`, `fade`, or `crossfade`. CLI values override matching settings.
 The output FPS and dimensions default to the first scene's values. If input
 scenes have different dimensions, specify both `width` and `height` to request
 explicit scaling.
+
+Generate narration, import a music file as a separate asset, then align
+subtitles to the generated narration:
+
+```bash
+aevora generate narration <project-id> --provider kokoro --language hi --voice hf_alpha
+aevora generate music <project-id> --file ./music.wav
+aevora captions <project-id> --language hi
+```
+
+Kokoro supports macOS and Apple Silicon, but the published package requires
+Python 3.10-3.12. Install `espeak-ng` and Aevora's optional `tts` extra in a
+compatible environment:
+
+```bash
+brew install python@3.12 espeak-ng
+python3.12 -m venv .venv-kokoro312
+source .venv-kokoro312/bin/activate
+pip install -e ".[dev,tts]"
+export PYTORCH_ENABLE_MPS_FALLBACK=1
+```
+
+The fallback enables MPS acceleration on Apple Silicon. Kokoro downloads its
+model and voice files on first synthesis, so approve/cache those through
+Hugging Face if required by workplace policy. Music generation is disabled for
+now; import an audio file instead. Word alignment requires the optional
+WhisperX dependency and its local alignment model. Sound effects can be
+imported with an explicit timeline start:
+
+```bash
+aevora generate sound-effects <project-id> --file ./bubble.wav --at 12.4 --volume 0.6
+```
+
+Imported effect assets are placed at their recorded times during composition.
+A dedicated local text-to-sound generation provider is not yet registered.
+Subtitles are embedded as a selectable MP4 track by default. Burn them into the
+image with `aevora compose <project-id> --subtitle-mode burn` when FFmpeg has
+the `subtitles`/libass filter.
 
 ## 5. Compose the MP4
 
@@ -154,7 +195,10 @@ aevora compose <project-id> \
   --transition crossfade
 ```
 
-`--output` paths that are relative are resolved inside the project directory.
+Relative `--output` paths resolve inside the project directory. If a relative
+path already includes the project path from the current directory (for example,
+`workspace/<project-id>/output/final.mp4` from the repository root), Aevora uses
+it directly rather than adding the project path twice.
 The compositor validates frame names and continuity, PNG dimensions, scene
 duration and timeline positions before invoking FFmpeg. It preserves manifest
 scene order and does not skip incomplete scenes. The resulting MP4 is checked
@@ -173,8 +217,10 @@ Composition resumes from rendered frame files; it does not rerender scenes.
 The runtime stores job status, timestamps, settings, frame paths and hashes,
 audio hashes, output metadata, and errors in the SQLite `compositions` table.
 Composition is reused only when its inputs/settings match and the existing
-output hash is still valid. Changing a scene frame, audio file, transition, or
-encoding setting causes a new composition.
+output hash is still valid. Changing a scene frame, audio or subtitle file,
+sound-effect timing, transition, or encoding setting causes a new composition.
+The final mix can duck music under narration, apply fades, and normalize to the
+configured integrated loudness and true-peak targets.
 
 ## 7. Python API
 

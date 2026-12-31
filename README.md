@@ -130,8 +130,9 @@ The database stores workflow state, not generated media blobs. Stage artefacts r
 - CLI render, per-scene selection, frame ranges and rendering status
 - FFmpeg MP4 composition, timeline validation and resumable composition jobs
 - Provider registry and SQLite-indexed project assets
-- macOS `say` narration adapter and imported music assets
-- Explicit unavailable-provider checks for image and music generation
+- Kokoro and macOS `say` narration providers, plus imported music assets
+- Narration-aligned SRT captions, timed imported sound effects, music ducking, loudness normalization and checks
+- Explicit unavailable-provider checks for image and dedicated sound-effect generation
 
 Not yet implemented: local image/music generation backends and autonomous scene-manifest revision.
 

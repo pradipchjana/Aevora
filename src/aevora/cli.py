@@ -225,6 +225,7 @@ def generate_narration(
     voice: str | None = typer.Option(None),
     language: str | None = typer.Option(None),
     speed: int = typer.Option(175, min=80, max=450),
+    provider: str | None = typer.Option(None, help="Registered TTS provider ID"),
 ):
     try:
         result = (
@@ -236,6 +237,7 @@ def generate_narration(
                 voice=voice,
                 language=language,
                 speed=speed,
+                provider_id=provider,
             )
         )
     except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -283,13 +285,17 @@ def generate_music(
     mood: str | None = typer.Option(None),
     genre: str | None = typer.Option(None),
     seed: int | None = typer.Option(None),
+    provider: str | None = typer.Option(None, help="Registered music provider ID"),
 ):
     try:
         video = Aevora().open(project_id)
         if file:
             result = video.assets.import_file(file, "music")
         elif prompt:
-            result = video.generate_music(MusicRequest(prompt, duration, mood, genre, seed=seed))
+            result = video.generate_music(
+                MusicRequest(prompt, duration, mood, genre, seed=seed),
+                provider_id=provider,
+            )
         else:
             raise ValueError("Provide --file to import audio or --prompt to request generation")
         print(f"[green]{result['file_path']}[/green]")
@@ -298,12 +304,42 @@ def generate_music(
         raise typer.Exit(1) from exc
 
 
+@generate_app.command("sound-effects")
+def import_sound_effect(
+    project_id: str,
+    file: str = typer.Option(..., help="Import an approved local sound-effect file"),
+    at: float = typer.Option(..., min=0, help="Place the effect at this video time in seconds"),
+    volume: float = typer.Option(1.0, min=0, max=10),
+):
+    try:
+        result = Aevora().open(project_id).import_sound_effect(
+            file, start_seconds=at, volume=volume
+        )
+        print(f"[green]{result['file_path']}[/green] · {at:.2f}s")
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Sound-effect import failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+
+
+@app.command("captions")
+def generate_captions(
+    project_id: str,
+    language: str = typer.Option("en", help="WhisperX alignment language code"),
+):
+    try:
+        result = Aevora().open(project_id).generate_subtitles(language)
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Caption generation failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+    print(f"[green]Generated {result['caption_count']} captions:[/green] {result['path']}")
+
+
 @app.command()
 def compose(
     project_id: str | None = typer.Argument(None),
     project: str | None = typer.Option(None, "--project", help="Project ID"),
     output: str | None = typer.Option(
-        None, help="MP4 path (relative paths are inside the project)"
+        None, help="MP4 path (relative to project unless already project-prefixed)"
     ),
     resume: bool = typer.Option(False, help="Reuse a valid completed composition"),
     fps: int | None = typer.Option(None, min=1, max=120),
@@ -314,6 +350,10 @@ def compose(
     transition: str | None = typer.Option(None, help="Override manifest: cut, fade or crossfade"),
     narration: str | None = typer.Option(None),
     music: str | None = typer.Option(None),
+    subtitles: str | None = typer.Option(None, help="SRT file to embed or burn into the video"),
+    subtitle_mode: str | None = typer.Option(None, help="Subtitle output: track or burn"),
+    loudness_target_lufs: float | None = typer.Option(None, min=-36, max=-5),
+    true_peak_db: float | None = typer.Option(None, min=-9, max=0),
 ):
     """Compose already rendered scene frames into an MP4."""
     selected = project or project_id
@@ -334,6 +374,10 @@ def compose(
                     "transition": transition,
                     "narration": narration,
                     "music": music,
+                    "subtitles": subtitles,
+                    "subtitle_mode": subtitle_mode,
+                    "loudness_target_lufs": loudness_target_lufs,
+                    "true_peak_db": true_peak_db,
                 }.items()
                 if value is not None
             }

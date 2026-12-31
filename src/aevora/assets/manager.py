@@ -75,7 +75,7 @@ def validate_media(path: Path, asset_type: str, mime_type: str) -> float | None:
         if mime_type in {"image/jpeg", "image/jpg"} and header.startswith(b"\xff\xd8\xff"):
             return None
         raise ValueError(f"Provider output is not a valid supported image ({mime_type})")
-    if asset_type in {"music", "narration"}:
+    if asset_type in {"music", "narration", "sound_effect"}:
         if not mime_type.startswith("audio/"):
             raise ValueError(f"Provider output is not audio ({mime_type})")
         duration = media_duration(path)
@@ -192,7 +192,11 @@ class AssetManager:
         raise RuntimeError("Provider retry loop exited unexpectedly")
 
     def import_file(
-        self, source: str | Path, asset_type: str = "music", scene_id: str | None = None
+        self,
+        source: str | Path,
+        asset_type: str = "music",
+        scene_id: str | None = None,
+        generation: dict | None = None,
     ) -> dict:
         return self.register_file(
             source,
@@ -200,7 +204,7 @@ class AssetManager:
             scene_id=scene_id,
             provider="user-import",
             model=None,
-            generation={"source": Path(source).name},
+            generation={"source": Path(source).name, **(generation or {})},
         )
 
     def register_file(
@@ -216,7 +220,7 @@ class AssetManager:
         source_path = Path(source).expanduser().resolve()
         if not source_path.is_file() or source_path.stat().st_size == 0:
             raise FileNotFoundError(f"Audio asset is missing or empty: {source_path}")
-        if asset_type in {"music", "narration"}:
+        if asset_type in {"music", "narration", "sound_effect"}:
             mime = mimetypes.guess_type(source_path.name)[0] or "application/octet-stream"
             if not mime.startswith("audio/"):
                 raise ValueError(f"Expected an audio file, got {mime}")

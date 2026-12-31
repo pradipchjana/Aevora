@@ -1,10 +1,11 @@
 import json
 import struct
 import subprocess
+import sys
 import wave
 import zlib
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -17,7 +18,9 @@ from aevora.providers.image.base import ImageRequest
 from aevora.providers.image.local import LocalImageProvider
 from aevora.providers.registry import ProviderRegistry
 from aevora.providers.tts.base import TTSRequest
+from aevora.providers.tts.kokoro import KokoroTTSProvider
 from aevora.providers.tts.local import MacSayTTSProvider
+from aevora.sdk import _resolve_composition_output
 
 
 class FakeProvider:
@@ -50,6 +53,21 @@ def setup_project(tmp_path):
     return store, project_dir, AssetManager(store, "p1", project_dir)
 
 
+def test_composition_output_accepts_project_prefixed_relative_path(tmp_path, monkeypatch):
+    project_dir = tmp_path / "workspace" / "project"
+    project_dir.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    expected = project_dir / "output" / "final.mp4"
+    assert (
+        _resolve_composition_output(
+            project_dir,
+            "workspace/project/output/final.mp4",
+        )
+        == expected
+    )
+    assert _resolve_composition_output(project_dir, "output/final.mp4") == expected
+
+
 def test_registry_discovers_and_selects_providers():
     registry = ProviderRegistry()
     provider = FakeProvider()
@@ -58,6 +76,79 @@ def test_registry_discovers_and_selects_providers():
     assert registry.list() == [provider]
     with pytest.raises(KeyError, match="Unknown image provider"):
         registry.get("image", "missing")
+
+
+def test_registered_music_provider_is_import_only(tmp_path):
+    forge = Aevora(output_dir=tmp_path)
+    music_providers = [
+        provider
+        for provider in forge.provider_registry.list()
+        if provider.capabilities.modality == "music"
+    ]
+    assert [provider.provider_id for provider in music_providers] == ["local"]
+    assert music_providers[0].capabilities.import_supported
+    assert not music_providers[0].capabilities.generation
+
+
+def test_kokoro_provider_generates_hindi_wav_with_selected_voice(monkeypatch, tmp_path):
+    provider = KokoroTTSProvider()
+    monkeypatch.setattr(provider, "check", lambda: {"available": True})
+    observed = {}
+
+    class FakePipeline:
+        def __init__(self, *, lang_code):
+            observed["lang_code"] = lang_code
+
+        def __call__(self, text, *, voice, speed):
+            observed.update(text=text, voice=voice, speed=speed)
+            return iter([("नमस्ते", "namaste", [0.25, -0.25])])
+
+    class FakeWaveform(list):
+        @property
+        def size(self):
+            return len(self)
+
+    numpy = ModuleType("numpy")
+    numpy.asarray = lambda values, dtype: list(values)
+
+    def concatenate(chunks):
+        return FakeWaveform(value for chunk in chunks for value in chunk)
+
+    numpy.concatenate = concatenate
+    numpy.float32 = "float32"
+    soundfile = ModuleType("soundfile")
+
+    def write(path, data, sample_rate, subtype):
+        assert sample_rate == 24000
+        assert subtype == "PCM_16"
+        with wave.open(path, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(sample_rate)
+            audio.writeframes(struct.pack("<2h", *(round(value * 32767) for value in data)))
+
+    soundfile.write = write
+    kokoro = ModuleType("kokoro")
+    kokoro.KPipeline = FakePipeline
+    monkeypatch.setitem(sys.modules, "numpy", numpy)
+    monkeypatch.setitem(sys.modules, "soundfile", soundfile)
+    monkeypatch.setitem(sys.modules, "kokoro", kokoro)
+    target = tmp_path / "kokoro.wav"
+    result = provider.generate(
+        TTSRequest("नमस्ते", voice="hf_beta", language="hi", sample_rate=24000),
+        str(target),
+    )
+    assert result.duration_seconds > 0
+    assert result.metadata["sample_rate"] == 24000
+    assert observed == {
+        "lang_code": "h",
+        "text": "नमस्ते",
+        "voice": "hf_beta",
+        "speed": 1.0,
+    }
+
+
+
 
 
 def test_unavailable_image_provider_fails_clearly_and_persists_job(tmp_path):
@@ -138,6 +229,31 @@ def test_imported_music_is_persisted_with_duration(tmp_path):
     assert store.assets("p1", "music")[0]["provider"] == "user-import"
 
 
+def test_sound_effect_import_retains_timeline_and_volume_metadata(tmp_path):
+    forge = Aevora(output_dir=tmp_path)
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    forge.store.create_project("p1", project_dir, "effect test")
+    source = tmp_path / "bubble.wav"
+    with wave.open(str(source), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(24000)
+        audio.writeframes(b"\x01\x00" * 24000)
+
+    asset = forge.open("p1").import_sound_effect(
+        source,
+        start_seconds=12.4,
+        volume=0.6,
+    )
+    record = forge.store.assets("p1", "sound_effect")[0]
+    metadata = record["generation"]["generation"]
+    assert asset["duration_seconds"] == 1.0
+    assert metadata["timeline_start"] == 12.4
+    assert metadata["volume"] == 0.6
+    assert AssetManager.validate_record(record)
+
+
 def test_macos_tts_adapter_validates_output_and_reports_duration(monkeypatch, tmp_path):
     provider = MacSayTTSProvider(say="say", afconvert="afconvert")
     monkeypatch.setattr(provider, "voices", lambda: [{"name": "Voice", "language": "en_US"}])
@@ -216,6 +332,45 @@ def test_scene_narration_is_ordered_and_offered_to_compositor(monkeypatch, tmp_p
     monkeypatch.setattr("aevora.sdk.Compositor", FakeCompositor)
     video.compose()
     assert observed["narration"] == narration["combined"]["file_path"]
+
+
+def test_kokoro_provider_uses_native_24khz_output_in_project_generation(tmp_path):
+    forge = Aevora(output_dir=tmp_path)
+    project_dir = tmp_path / "kokoro-project"
+    project_dir.mkdir()
+    forge.store.create_project("kokoro-project", project_dir, "Kokoro TTS test")
+    (project_dir / "scene_manifest.json").write_text(
+        json.dumps(
+            {
+                "scenes": [
+                    {
+                        "id": "scene_01",
+                        "duration_seconds": 1,
+                        "narration": "नमस्ते",
+                    }
+                ]
+            }
+        )
+    )
+
+    class KokoroProvider(FakeProvider):
+        provider_id = "kokoro"
+        model = "hexgrad/Kokoro-82M"
+
+        def generate(self, request, output_path):
+            self.request = request
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(output_path, "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(24000)
+                audio.writeframes(b"\x01\x00" * 24000)
+            return MediaResult(output_path, "audio/wav", 1, {"voice": request.voice})
+
+    provider = KokoroProvider()
+    forge.provider_registry.register(provider)
+    forge.open("kokoro-project").generate_narration()
+    assert provider.request.sample_rate == 24000
 
 
 def test_mac_tts_rejects_missing_voice(monkeypatch):

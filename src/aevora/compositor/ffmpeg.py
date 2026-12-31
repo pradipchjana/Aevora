@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -41,6 +43,66 @@ class FFmpeg:
             detail = result.stderr.strip().splitlines()[-12:]
             raise RuntimeError("FFmpeg failed:\n" + "\n".join(detail))
 
+    def check_filter(self, name: str) -> None:
+        if not self.executable or not Path(self.executable).is_file():
+            raise RuntimeError("FFmpeg is required to burn subtitles into the output video.")
+        result = subprocess.run(
+            [self.executable, "-hide_banner", "-filters"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            raise RuntimeError(f"Could not inspect FFmpeg filters: {result.stderr.strip()}")
+        if not any(line.split()[1:2] == [name] for line in result.stdout.splitlines()):
+            raise RuntimeError(
+                f"FFmpeg filter '{name}' is unavailable; install an FFmpeg build with libass."
+            )
+
+    def measure_loudness(
+        self,
+        path: Path,
+        integrated_target: float = -16.0,
+        true_peak_target: float = -1.5,
+        loudness_range: float = 11.0,
+    ) -> dict[str, float]:
+        if not self.executable or not Path(self.executable).is_file():
+            raise RuntimeError("FFmpeg is required for loudness measurement.")
+        result = subprocess.run(
+            [
+                self.executable,
+                "-hide_banner",
+                "-nostats",
+                "-i",
+                str(path),
+                "-af",
+                (
+                    f"loudnorm=I={integrated_target}:TP={true_peak_target}:"
+                    f"LRA={loudness_range}:print_format=json"
+                ),
+                "-f",
+                "null",
+                "-",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        match = re.search(r'\{\s*"input_i".*?\}', result.stderr, re.DOTALL)
+        if result.returncode or not match:
+            raise RuntimeError(
+                f"FFmpeg loudness measurement failed: {result.stderr.strip().splitlines()[-8:]}"
+            )
+        try:
+            values = json.loads(match.group())
+            return {
+                "integrated_lufs": float(values["input_i"]),
+                "true_peak_dbtp": float(values["input_tp"]),
+                "loudness_range_lu": float(values["input_lra"]),
+            }
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError(f"FFmpeg returned invalid loudness measurements: {exc}") from exc
+
     def probe(self, path: Path) -> dict:
         executable = shutil.which("ffprobe")
         if not executable:
@@ -64,8 +126,6 @@ class FFmpeg:
         )
         if result.returncode:
             raise RuntimeError(f"MP4 validation failed: {result.stderr.strip()}")
-        import json
-
         try:
             data = json.loads(result.stdout)
             video = next(s for s in data["streams"] if s["codec_type"] == "video")
