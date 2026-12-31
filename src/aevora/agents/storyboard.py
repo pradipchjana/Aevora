@@ -10,6 +10,104 @@ def _normalize_render_aliases(data: dict) -> dict:
         render = scene.get("render") if isinstance(scene, dict) else None
         if not isinstance(render, dict):
             continue
+        scene_id = str(scene.get("id") or render.get("sceneId") or "scene")
+        duration = float(scene.get("duration_seconds") or render.get("duration") or 10)
+
+        render.setdefault("schemaVersion", "1.0")
+        render.setdefault("sceneId", scene_id)
+        render.setdefault("duration", duration)
+        render.setdefault("fps", data.get("fps", 30))
+        render.setdefault("resolution", {"width": 1920, "height": 1080})
+        render.setdefault("camera", {
+            "position": [0, 1, 8],
+            "lookAt": [0, 0, 0],
+            "fov": 45,
+        })
+        render.setdefault("objects", [])
+        render.setdefault("lights", [])
+        render.setdefault("animations", [])
+
+        style = render.setdefault("style", {})
+        style.setdefault("name", "cinematic")
+        style.setdefault("background", "#101522")
+        style.setdefault("defaultMaterial", {
+            "type": "standard",
+            "color": "#4f8cff",
+            "roughness": 0.5,
+            "metalness": 0.15,
+        })
+
+        objects = render["objects"]
+        if not objects:
+            objects.append({
+                "id": "subject",
+                "type": "torus",
+                "position": [0, 0.4, 0],
+                "rotation": [0.35, 0, 0],
+                "scale": [1.15, 1.15, 1.15],
+                "material": {
+                    "type": "standard",
+                    "color": "#6ea8fe",
+                    "roughness": 0.25,
+                    "metalness": 0.55,
+                    "emissive": "#17345c",
+                    "emissiveIntensity": 0.25,
+                },
+                "particleCount": 100,
+                "spread": 5,
+            })
+        if not any(
+            isinstance(obj, dict) and obj.get("type") == "text"
+            for obj in objects
+        ):
+            title = str(scene.get("title") or scene.get("heading") or "").strip()
+            if title:
+                objects.append({
+                    "id": "scene_title",
+                    "type": "text",
+                    "position": [0, -3.15, 0],
+                    "text": title,
+                    "textSize": 0.58,
+                    "material": {
+                        "type": "basic",
+                        "color": "#ffffff",
+                        "opacity": 0.96,
+                        "transparent": True,
+                    },
+                })
+
+        if not render["lights"]:
+            render["lights"] = [
+                {"type": "ambient", "color": "#dbe9ff", "intensity": 0.65},
+                {
+                    "type": "directional",
+                    "color": "#fff4dc",
+                    "intensity": 1.8,
+                    "position": [4, 6, 8],
+                    "target": [0, 0, 0],
+                    "castShadow": True,
+                },
+            ]
+
+        animations = render["animations"]
+        if not any(
+            isinstance(animation, dict)
+            and animation.get("target") == "camera"
+            for animation in animations
+        ):
+            camera = render["camera"]
+            start = list(camera.get("position", [0, 1, 8]))
+            end = [float(start[0]) + 0.6, float(start[1]) + 0.15, float(start[2]) - 1.0]
+            animations.append({
+                "target": "camera",
+                "property": "camera.position",
+                "from": start,
+                "to": end,
+                "start": 0,
+                "end": duration,
+                "easing": "ease-in-out",
+            })
+
         for obj in render.get("objects", []):
             if not isinstance(obj, dict) or not isinstance(obj.get("material"), dict):
                 continue
@@ -94,10 +192,14 @@ Return JSON matching:
 }}
 Create one scene per script section. Keep scene IDs sequential. The nested render
 sceneId must match the storyboard id and its duration must match duration_seconds.
-Build a distinct, camera-framed 3D composition using only the supported primitives
+Build a distinct, editorial 3D composition using only the supported primitives
 (sphere, box, plane, cylinder, torus, text, particles), materials and lights.
-Use absolute-time animations. Use no asset paths unless assets were provided.
-Avoid vague visuals and keep object counts small enough to render efficiently.
+Use a clear subject in the foreground, 2 or 3 supporting elements, a deliberate
+camera angle, and one restrained motion per subject. Add a short exact title as
+the 'text' object and keep narration text out of the 3D scene unless it is a
+short label. Use absolute-time animations and ease-in-out camera movement.
+Use no asset paths unless assets were provided. Avoid vague visuals, flat default
+lighting, overly dense particle fields, and object counts above 6.
 """
         raw = await self.llm.generate(
             system="You are a 3D film director and storyboard artist. Return valid JSON only.",

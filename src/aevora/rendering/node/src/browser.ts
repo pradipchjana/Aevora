@@ -282,6 +282,7 @@ async function initialize(
   renderer.toneMappingExposure = 1;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = true;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(manifest.style.background);
   if (manifest.environment.fogColor) {
@@ -374,6 +375,42 @@ async function initialize(
     throw new Error("Transition shader uniforms were not initialized");
   }
   camera.add(fadePlane);
+  const cinematicMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      resolution: { value: new THREE.Vector2(width, height) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec2 resolution;
+      varying vec2 vUv;
+      void main() {
+        vec2 centered = vUv - 0.5;
+        centered.x *= resolution.x / resolution.y;
+        float edge = length(centered) * 1.35;
+        float vignette = smoothstep(0.42, 0.82, edge);
+        vec2 grainCell = floor(vUv * resolution * 0.55);
+        float grain = fract(sin(dot(grainCell, vec2(12.9898, 78.233))) * 43758.5453);
+        float grainAmount = (grain - 0.5) * 0.018;
+        gl_FragColor = vec4(vec3(grainAmount), vignette * 0.22);
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const cinematicPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(overlayWidth, overlayHeight),
+    cinematicMaterial,
+  );
+  cinematicPlane.position.set(0, 0, -0.9);
+  cinematicPlane.renderOrder = 999;
+  camera.add(cinematicPlane);
   scene.add(camera);
 
   return async () => {

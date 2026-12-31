@@ -59,3 +59,44 @@ async def test_storyboard_normalizes_known_renderer_aliases():
     assert scene.objects[0].material.type == "standard"
     assert scene.objects[0].material.emissive == "#22aaff"
     assert scene.animations[0].easing == "ease-out"
+
+
+@pytest.mark.asyncio
+async def test_storyboard_adds_cinematic_fallbacks_and_title():
+    payload = {
+        "project_title": "Fallback scene",
+        "fps": 24,
+        "scenes": [
+            {
+                "id": "scene_01",
+                "title": "A clear subject",
+                "duration_seconds": 4,
+                "narration": "A subject is explained.",
+                "visual_description": "An educational visual.",
+                "render": {},
+            }
+        ],
+    }
+
+    class Provider:
+        async def generate(self, **kwargs):
+            return json.dumps(payload)
+
+    script = ScriptDocument(
+        title="Fallback scene",
+        target_duration_seconds=4,
+        sections=[{
+            "heading": "A clear subject",
+            "narration": "A subject is explained.",
+            "estimated_seconds": 4,
+        }],
+    )
+    result = await StoryboardAgent(Provider()).run({"script": script})
+    scene = result["manifest"].scenes[0].render
+
+    assert scene.resolution.width == 1920
+    assert scene.resolution.height == 1080
+    assert len(scene.lights) == 2
+    assert any(obj.type == "torus" for obj in scene.objects)
+    assert any(obj.type == "text" and obj.text == "A clear subject" for obj in scene.objects)
+    assert any(animation.target == "camera" for animation in scene.animations)
