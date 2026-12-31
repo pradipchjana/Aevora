@@ -1,0 +1,274 @@
+import asyncio
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+
+from aevora.core.persistence import ProjectStore
+from aevora.rendering.backend import ThreeJSRenderer, sha256_file
+from aevora.rendering.schema import SceneDocument
+
+
+class ProjectRenderService:
+    def __init__(self, project_id: str, project_dir: Path, store: ProjectStore):
+        self.project_id = project_id
+        self.project_dir = project_dir
+        self.store = store
+
+    def _scene_documents(self, requested_scene_id: str | None = None) -> list[SceneDocument]:
+        manifest_path = self.project_dir / "scene_manifest.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Scene manifest not found: {manifest_path}")
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        documents: list[SceneDocument] = []
+        if isinstance(raw, dict) and "sceneId" in raw:
+            document = SceneDocument.model_validate(raw)
+            if requested_scene_id and requested_scene_id != document.scene_id:
+                raise KeyError(f"No renderable scene found: {requested_scene_id}")
+            documents.append(document)
+            return documents
+        if not isinstance(raw, dict) or not isinstance(raw.get("scenes"), list):
+            raise TypeError("scene_manifest.json must contain a versioned scene or a scenes list")
+        missing: list[str] = []
+        for planned_scene in raw["scenes"]:
+            if not isinstance(planned_scene, dict) or not isinstance(planned_scene.get("id"), str):
+                raise TypeError("Each planned scene must have a string id")
+            scene_id = planned_scene["id"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", scene_id):
+                raise ValueError(f"Invalid scene id for render path: {scene_id}")
+            if requested_scene_id and requested_scene_id != scene_id:
+                continue
+            scene_path = self.project_dir / "scenes" / scene_id / "scene.json"
+            data = planned_scene.get("render")
+            if data is None and scene_path.is_file():
+                data = json.loads(scene_path.read_text(encoding="utf-8"))
+            if data is None:
+                missing.append(scene_id)
+                continue
+            document = SceneDocument.model_validate(data)
+            if document.scene_id != scene_id:
+                raise ValueError(
+                    f"Render manifest sceneId '{document.scene_id}' does not match "
+                    f"storyboard scene id '{scene_id}'"
+                )
+            if (
+                planned_scene.get("render") is not None
+                and planned_scene.get("duration_seconds") is not None
+                and abs(document.duration - float(planned_scene["duration_seconds"])) > 1e-6
+            ):
+                raise ValueError(f"Render duration for '{scene_id}' must match duration_seconds")
+            documents.append(document)
+        if requested_scene_id and not documents and not missing:
+            raise KeyError(f"No renderable scene found: {requested_scene_id}")
+        if missing:
+            raise ValueError(
+                "Scenes lack render definitions: "
+                + ", ".join(missing)
+                + ". Add versioned scene files at scenes/<scene-id>/scene.json."
+            )
+        if not documents:
+            raise ValueError(
+                "This storyboard has no renderable scene definitions. Add versioned "
+                "scene files at scenes/<scene-id>/scene.json."
+            )
+        return documents
+
+    def has_render_scenes(self) -> bool:
+        try:
+            raw = json.loads((self.project_dir / "scene_manifest.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return False
+        if isinstance(raw, dict) and "sceneId" in raw:
+            return True
+        if not isinstance(raw, dict) or not isinstance(raw.get("scenes"), list):
+            return False
+        return any(
+            isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and (
+                item.get("render") is not None
+                or (
+                    re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", item["id"])
+                    and (self.project_dir / "scenes" / item["id"] / "scene.json").is_file()
+                )
+            )
+            for item in raw["scenes"]
+        )
+
+    async def render(
+        self,
+        scene_id: str | None = None,
+        frame_range: tuple[int, int] | None = None,
+        force: bool = False,
+    ) -> list[dict[str, object]]:
+        """Render selected scenes or frame ranges and persist scene checkpoints."""
+        with self.store.project_lock(self.project_id):
+            return await self._render_locked(scene_id, frame_range, force)
+
+    async def _render_locked(
+        self,
+        scene_id: str | None,
+        frame_range: tuple[int, int] | None,
+        force: bool = False,
+    ) -> list[dict[str, object]]:
+        self.store.recover_interrupted(self.project_id)
+        manifest_path = self.project_dir / "scene_manifest.json"
+        manifest_hash = (
+            hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            if manifest_path.is_file()
+            else "missing"
+        )
+        stage_identity = json.dumps(
+            {
+                "manifest": manifest_hash,
+                "scene": scene_id,
+                "frames": frame_range,
+                "force": force,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        stage_hash = hashlib.sha256(stage_identity.encode("utf-8")).hexdigest()
+        run_id = self.store.start_run(self.project_id)
+        self.store.begin_stage(self.project_id, run_id, "rendering", stage_hash)
+        results: list[dict[str, object]] = []
+        active_scene: str | None = None
+        try:
+            documents = self._scene_documents(scene_id)
+            renderer = ThreeJSRenderer()
+            renderer_hash = renderer.configuration_hash()
+            for document in documents:
+                total_frames = math.ceil(document.duration * document.fps)
+                start, end = frame_range or (0, total_frames)
+                if start < 0 or end <= start or end > total_frames:
+                    raise ValueError(
+                        f"Frame range {start}:{end} is outside scene '{document.scene_id}' "
+                        f"(valid range 0:{total_frames})"
+                    )
+                requested = list(range(start, end))
+                serialized = json.dumps(
+                    document.model_dump(mode="json", by_alias=True),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                asset_hash = renderer.asset_hash(document, self.project_dir)
+                input_hash = hashlib.sha256(
+                    f"{serialized}\0{asset_hash}\0{renderer_hash}".encode()
+                ).hexdigest()
+                output_dir = self.project_dir / "scenes" / document.scene_id / "frames"
+                output_dir.mkdir(parents=True, exist_ok=True)
+                scene_file = output_dir.parent / "scene.json"
+                scene_file.write_text(
+                    json.dumps(
+                        document.model_dump(mode="json", by_alias=True),
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+
+                saved = {
+                    row["frame_index"]: row
+                    for row in self.store.rendered_frames(
+                        self.project_id, document.scene_id, input_hash
+                    )
+                }
+                valid_frames: dict[int, dict[str, object]] = {}
+                for index in requested:
+                    record = None if force else saved.get(index)
+                    if not record:
+                        continue
+                    path = Path(str(record["output_path"]))
+                    try:
+                        renderer.validate_png(
+                            path, document.resolution.width, document.resolution.height
+                        )
+                    except (FileNotFoundError, OSError, ValueError):
+                        continue
+                    if sha256_file(path) == record["sha256"]:
+                        valid_frames[index] = record
+                current = next(
+                    (
+                        row
+                        for row in self.store.status(self.project_id)["render_scenes"]
+                        if row["scene_id"] == document.scene_id
+                    ),
+                    None,
+                )
+                if (
+                    len(valid_frames) == len(requested)
+                    and current
+                    and current["input_hash"] == input_hash
+                    and current["status"] == "completed"
+                ):
+                    results.append(
+                        {
+                            "scene_id": document.scene_id,
+                            "status": "cached",
+                            "frames": [valid_frames[index] for index in requested],
+                        }
+                    )
+                    continue
+
+                active_scene = document.scene_id
+                self.store.begin_render_scene(
+                    self.project_id, run_id, document.scene_id, input_hash, renderer_hash
+                )
+                missing = [index for index in requested if index not in valid_frames]
+                if missing:
+                    paths = await asyncio.to_thread(
+                        renderer.render_frames,
+                        document,
+                        missing,
+                        output_dir,
+                        self.project_dir,
+                    )
+                    for index, path in zip(missing, paths, strict=True):
+                        frame_hash = sha256_file(path)
+                        self.store.record_rendered_frame(
+                            self.project_id,
+                            document.scene_id,
+                            input_hash,
+                            index,
+                            str(path),
+                            frame_hash,
+                        )
+                        valid_frames[index] = {
+                            "frame_index": index,
+                            "output_path": str(path),
+                            "sha256": frame_hash,
+                        }
+                output = {
+                    "frames": [valid_frames[index] for index in requested],
+                    "frame_range": [start, end],
+                }
+                self.store.complete_render_scene(
+                    self.project_id, run_id, document.scene_id, input_hash, output
+                )
+                results.append(
+                    {
+                        "scene_id": document.scene_id,
+                        "status": "completed",
+                        **output,
+                    }
+                )
+                active_scene = None
+            self.store.complete_stage(
+                self.project_id,
+                run_id,
+                "rendering",
+                stage_hash,
+                {"scenes": results},
+            )
+            self.store.finish_run(self.project_id, run_id, "completed")
+            return results
+        except Exception as exc:
+            if active_scene:
+                self.store.fail_render_scene(
+                    self.project_id, run_id, active_scene, f"{type(exc).__name__}: {exc}"
+                )
+            self.store.fail_stage(
+                self.project_id, run_id, "rendering", f"{type(exc).__name__}: {exc}"
+            )
+            self.store.finish_run(self.project_id, run_id, "failed")
+            raise

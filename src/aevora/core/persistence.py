@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from aevora.core.persistence_schema import initialise_schema
 from aevora.models import SceneManifest, ScriptDocument
 
 _MODEL_TYPES = {"ScriptDocument": ScriptDocument, "SceneManifest": SceneManifest}
@@ -76,169 +77,24 @@ class ProjectStore:
         return db
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self) -> Iterator[sqlite3.Connection]:
         db = self._connect()
         try:
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
+            with db:
+                yield db
         finally:
             db.close()
 
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
     def _initialise(self) -> None:
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS projects (
-                    project_id TEXT PRIMARY KEY,
-                    project_dir TEXT NOT NULL,
-                    prompt TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'created',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS runs (
-                    run_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    status TEXT NOT NULL,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS stages (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    stage_name TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    input_hash TEXT,
-                    attempt INTEGER NOT NULL DEFAULT 0,
-                    run_id TEXT,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    error TEXT,
-                    PRIMARY KEY (project_id, stage_name)
-                );
-                CREATE TABLE IF NOT EXISTS checkpoints (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    stage_name TEXT NOT NULL,
-                    input_hash TEXT NOT NULL,
-                    state_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, stage_name)
-                );
-                CREATE TABLE IF NOT EXISTS events (
-                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    run_id TEXT,
-                    stage_name TEXT,
-                    event_type TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS render_scenes (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    scene_id TEXT NOT NULL,
-                    input_hash TEXT NOT NULL,
-                    renderer_hash TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    attempt INTEGER NOT NULL DEFAULT 0,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    error TEXT,
-                    output_json TEXT,
-                    PRIMARY KEY (project_id, scene_id)
-                );
-                CREATE TABLE IF NOT EXISTS rendered_frames (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    scene_id TEXT NOT NULL,
-                    input_hash TEXT NOT NULL,
-                    frame_index INTEGER NOT NULL,
-                    output_path TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, scene_id, input_hash, frame_index)
-                );
-                CREATE TABLE IF NOT EXISTS compositions (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    job_id TEXT NOT NULL,
-                    input_hash TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    config_json TEXT NOT NULL,
-                    inputs_json TEXT NOT NULL,
-                    output_path TEXT NOT NULL,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    output_json TEXT,
-                    error TEXT,
-                    PRIMARY KEY(project_id, job_id)
-                );
-                CREATE TABLE IF NOT EXISTS assets (
-                    asset_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    asset_type TEXT NOT NULL,
-                    scene_id TEXT,
-                    file_path TEXT NOT NULL,
-                    mime_type TEXT NOT NULL,
-                    file_size INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    provider TEXT,
-                    model TEXT,
-                    request_hash TEXT NOT NULL,
-                    generation_json TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    duration_seconds REAL,
-                    created_at TEXT NOT NULL,
-                    UNIQUE(project_id, request_hash)
-                );
-                CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, asset_type);
-                CREATE TABLE IF NOT EXISTS asset_jobs (
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    request_hash TEXT NOT NULL,
-                    provider TEXT NOT NULL,
-                    model TEXT,
-                    request_json TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    retry_count INTEGER NOT NULL DEFAULT 0,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    asset_id TEXT,
-                    error TEXT,
-                    PRIMARY KEY(project_id, request_hash)
-                );
-                CREATE TABLE IF NOT EXISTS evaluations (
-                    evaluation_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    input_hash TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    score INTEGER NOT NULL,
-                    result_json TEXT NOT NULL,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS repair_attempts (
-                    repair_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL REFERENCES projects(project_id),
-                    evaluation_id TEXT NOT NULL,
-                    failure_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    scene_id TEXT,
-                    asset_id TEXT,
-                    status TEXT NOT NULL,
-                    attempt INTEGER NOT NULL,
-                    previous_hash TEXT,
-                    current_hash TEXT,
-                    reason TEXT NOT NULL,
-                    error TEXT,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_evaluation_project ON evaluations(project_id, started_at);
-                CREATE INDEX IF NOT EXISTS idx_repairs_project ON repair_attempts(project_id, started_at);
-                CREATE INDEX IF NOT EXISTS idx_composition_project
-                    ON compositions(project_id, started_at);
-                CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, event_id);
-            """)
+            initialise_schema(db)
 
     @staticmethod
     def _event(
@@ -285,7 +141,7 @@ class ProjectStore:
             self._event(db, project_id, None, None, "project.created", {"prompt": prompt})
 
     def project(self, project_id: str) -> dict[str, Any]:
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute("SELECT * FROM projects WHERE project_id=?", (project_id,)).fetchone()
         if row is None:
             raise KeyError(f"Unknown project: {project_id}")
@@ -427,7 +283,7 @@ class ProjectStore:
         )
 
     def asset(self, project_id: str, asset_id: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute(
                 "SELECT * FROM assets WHERE project_id=? AND asset_id=?", (project_id, asset_id)
             ).fetchone()
@@ -439,7 +295,7 @@ class ProjectStore:
 
     def assets(self, project_id: str, asset_type: str | None = None) -> list[dict[str, Any]]:
         self.project(project_id)
-        with self._connect() as db:
+        with self._connection() as db:
             if asset_type:
                 rows = db.execute(
                     "SELECT * FROM assets WHERE project_id=? AND asset_type=? ORDER BY created_at",
@@ -457,7 +313,7 @@ class ProjectStore:
         return result
 
     def cached_asset(self, project_id: str, request_hash: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute(
                 "SELECT * FROM assets WHERE project_id=? AND request_hash=? AND status='completed'",
                 (project_id, request_hash),
@@ -658,7 +514,7 @@ class ProjectStore:
             )
 
     def composition(self, project_id: str, job_id: str = "default") -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute(
                 "SELECT * FROM compositions WHERE project_id=? AND job_id=?", (project_id, job_id)
             ).fetchone()
@@ -672,7 +528,7 @@ class ProjectStore:
         return result
 
     def checkpoint(self, project_id: str, stage: str, input_hash: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute(
                 "SELECT input_hash,state_json FROM checkpoints WHERE project_id=? AND stage_name=?",
                 (project_id, stage),
@@ -809,7 +665,7 @@ class ProjectStore:
         scene_id: str,
         input_hash: str,
     ) -> list[dict[str, Any]]:
-        with self._connect() as db:
+        with self._connection() as db:
             rows = db.execute(
                 "SELECT frame_index,output_path,sha256 FROM rendered_frames "
                 "WHERE project_id=? AND scene_id=? AND input_hash=? ORDER BY frame_index",
@@ -875,7 +731,7 @@ class ProjectStore:
             self._event(db, project_id, run_id, scene_id, "scene.failed", {"error": error})
 
     def cached_evaluation(self, project_id: str, input_hash: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute(
                 "SELECT * FROM evaluations WHERE project_id=? AND input_hash=? AND status IN ('pass','warning','needs_repair','failed') ORDER BY started_at DESC LIMIT 1",
                 (project_id, input_hash),
@@ -1009,7 +865,7 @@ class ProjectStore:
     def repair_attempt_count(
         self, project_id: str, failure_id: str | None = None, scene_id: str | None = None
     ) -> int:
-        with self._connect() as db:
+        with self._connection() as db:
             if scene_id:
                 row = db.execute(
                     "SELECT COUNT(*) AS count FROM repair_attempts WHERE project_id=? AND scene_id=? AND status!='pending'",
@@ -1023,7 +879,7 @@ class ProjectStore:
         return int(row["count"])
 
     def pending_repairs(self, project_id: str) -> list[dict[str, Any]]:
-        with self._connect() as db:
+        with self._connection() as db:
             rows = db.execute(
                 "SELECT * FROM repair_attempts WHERE project_id=? AND status='pending' ORDER BY started_at",
                 (project_id,),
@@ -1040,7 +896,7 @@ class ProjectStore:
 
     def repairs(self, project_id: str) -> list[dict[str, Any]]:
         self.project(project_id)
-        with self._connect() as db:
+        with self._connection() as db:
             rows = db.execute(
                 "SELECT * FROM repair_attempts WHERE project_id=? ORDER BY started_at",
                 (project_id,),
@@ -1049,7 +905,7 @@ class ProjectStore:
 
     def evaluations(self, project_id: str, limit: int = 20) -> list[dict[str, Any]]:
         self.project(project_id)
-        with self._connect() as db:
+        with self._connection() as db:
             rows = db.execute(
                 "SELECT evaluation_id,input_hash,status,score,started_at,finished_at FROM evaluations "
                 "WHERE project_id=? ORDER BY started_at DESC LIMIT ?",
@@ -1059,7 +915,7 @@ class ProjectStore:
 
     def status(self, project_id: str) -> dict[str, Any]:
         self.project(project_id)
-        with self._connect() as db:
+        with self._connection() as db:
             stages = [
                 dict(r)
                 for r in db.execute(
@@ -1122,7 +978,7 @@ class ProjectStore:
         }
 
     def events(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        with self._connect() as db:
+        with self._connection() as db:
             rows = db.execute(
                 "SELECT * FROM events WHERE project_id=? ORDER BY event_id DESC LIMIT ?",
                 (project_id, limit),

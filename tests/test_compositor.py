@@ -210,7 +210,7 @@ def test_composition_failure_resume_and_changed_inputs(monkeypatch, tmp_path):
                 "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
             }
 
-    monkeypatch.setattr("aevora.sdk.Compositor", FakeCompositor)
+    monkeypatch.setattr("aevora.compositor.service.Compositor", FakeCompositor)
     video = forge.open("project")
     with pytest.raises(RuntimeError, match="synthetic"):
         video.compose()

@@ -12,6 +12,7 @@ import pytest
 from aevora import Aevora
 from aevora.assets import AssetManager
 from aevora.assets.manager import TransientProviderError
+from aevora.compositor.service import resolve_composition_output
 from aevora.core.persistence import ProjectStore
 from aevora.providers.base import MediaResult, ProviderCapabilities
 from aevora.providers.image.base import ImageRequest
@@ -20,7 +21,6 @@ from aevora.providers.registry import ProviderRegistry
 from aevora.providers.tts.base import TTSRequest
 from aevora.providers.tts.kokoro import KokoroTTSProvider
 from aevora.providers.tts.local import MacSayTTSProvider
-from aevora.sdk import _resolve_composition_output
 
 
 class FakeProvider:
@@ -59,13 +59,13 @@ def test_composition_output_accepts_project_prefixed_relative_path(tmp_path, mon
     monkeypatch.chdir(tmp_path)
     expected = project_dir / "output" / "final.mp4"
     assert (
-        _resolve_composition_output(
+        resolve_composition_output(
             project_dir,
             "workspace/project/output/final.mp4",
         )
         == expected
     )
-    assert _resolve_composition_output(project_dir, "output/final.mp4") == expected
+    assert resolve_composition_output(project_dir, "output/final.mp4") == expected
 
 
 def test_registry_discovers_and_selects_providers():
@@ -329,7 +329,7 @@ def test_scene_narration_is_ordered_and_offered_to_compositor(monkeypatch, tmp_p
                 "sha256": __import__("hashlib").sha256(output.read_bytes()).hexdigest(),
             }
 
-    monkeypatch.setattr("aevora.sdk.Compositor", FakeCompositor)
+    monkeypatch.setattr("aevora.compositor.service.Compositor", FakeCompositor)
     video.compose()
     assert observed["narration"] == narration["combined"]["file_path"]
 

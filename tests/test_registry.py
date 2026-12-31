@@ -1,4 +1,5 @@
 import pytest
+
 from aevora.core.registry import AgentRegistry
 
 

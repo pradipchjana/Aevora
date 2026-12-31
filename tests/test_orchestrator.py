@@ -1,6 +1,7 @@
 import pytest
-from aevora.core.registry import AgentRegistry
+
 from aevora.core.orchestrator import Orchestrator
+from aevora.core.registry import AgentRegistry
 
 
 class AddAgent:

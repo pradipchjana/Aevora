@@ -1,9 +1,12 @@
 # Aevora architecture notes
 
-## MVP boundary
+## Current implementation
 
-The first vertical slice is: prompt -> script JSON -> storyboard/scene manifest JSON.
-This proves the SDK's model adapter, agent contracts, orchestration and durable artefacts before adding expensive media generation.
+The original planning vertical slice is prompt -> script JSON -> storyboard
+manifest. Aevora now also persists workflow state, renders versioned scenes,
+composes video with FFmpeg, manages local/imported media assets, and evaluates
+outputs with optional repair workflows. These capabilities share the project
+workspace and SQLite runtime; they are not separate databases or services.
 
 ## Runtime contracts
 
@@ -11,13 +14,30 @@ This proves the SDK's model adapter, agent contracts, orchestration and durable 
 - `LLMProvider.generate(system, prompt) -> str`: replaceable model interface.
 - `SceneManifest`: stable contract between planning agents and rendering backends.
 
-## Next milestones
+## Implemented capabilities
 
-1. Add an explicit workflow graph and stage status persistence in SQLite.
-2. Render versioned scene documents with the TypeScript Three.js/Playwright
-   backend. Python validates, orchestrates and persists each scene and frame
-   in the existing SQLite runtime.
-3. Add autonomous evaluation and targeted scene retries.
+- Agent stages, checkpoints, run status, recovery, and events are persisted in
+  SQLite.
+- Versioned scene documents are validated by Python and rendered by the
+  TypeScript Three.js/Playwright backend.
+- Deterministic frame/timeline composition and output verification use FFmpeg
+  and ffprobe.
+- Local narration providers and imported media are managed as project assets;
+  available providers are reported by `aevora providers check`.
+- Evaluation results and targeted repair attempts are persisted. Optional
+  vision evaluation uses an Ollama adapter and does not automatically trigger
+  repair.
+
+## Known limitations and future work
+
+- Local image- and music-generation models are not bundled/configured by
+  default. Existing media can be imported; provider availability should be
+  checked before generation.
+- Automatic asset planning and image-to-scene assignment remain future work.
+- SQLite schema creation is idempotent for the current schema, but there is no
+  explicit versioned migration mechanism yet.
+- Platform support is limited by local dependencies and the POSIX `fcntl`
+  project lock; do not assume Windows compatibility.
 
 ## Rendering boundary (v0.3)
 
@@ -45,9 +65,9 @@ Media providers are selected through a modality/provider registry and declare
 capabilities before generation. The asset manager hashes canonical requests,
 validates outputs, writes files under the project, and persists metadata and
 retry/recovery state in the existing SQLite runtime. macOS `say` plus
-`afconvert` provides local narration when the host speech service is usable.
-Image and music generation contracts fail explicitly because no local models
-were available to verify. Imported music and generated narration can be passed
+`afconvert` and the optional Kokoro provider provide local narration when their
+dependencies are available. Image and music generation are unavailable without
+a supported local model. Imported music and generated narration can be passed
 to the compositor; image-to-scene assignment and automatic asset planning
 remain future work.
 

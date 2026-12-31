@@ -23,7 +23,7 @@ class Orchestrator:
 
     @staticmethod
     def _fingerprint(stage: str, state: dict[str, Any]) -> str:
-        payload = f"{stage}\0{dumps(state)}".encode("utf-8")
+        payload = f"{stage}\0{dumps(state)}".encode()
         return hashlib.sha256(payload).hexdigest()
 
     async def execute(

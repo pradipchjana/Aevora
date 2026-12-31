@@ -1,9 +1,31 @@
+import sqlite3
+
 import pytest
 
 from aevora.core.agent import Agent
 from aevora.core.orchestrator import Orchestrator
 from aevora.core.persistence import ProjectStore
 from aevora.core.registry import AgentRegistry
+
+
+def test_connection_context_closes_database_connection(tmp_path):
+    store = ProjectStore(tmp_path / "runtime.sqlite3")
+
+    with store._connection() as connection:
+        connection.execute("SELECT 1")
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("SELECT 1")
+
+
+def test_schema_initialization_preserves_existing_project_data(tmp_path):
+    database = tmp_path / "runtime.sqlite3"
+    store = ProjectStore(database)
+    store.create_project("p1", tmp_path, "demo")
+
+    reloaded_store = ProjectStore(database)
+
+    assert reloaded_store.project("p1")["prompt"] == "demo"
 
 
 class CountingAgent(Agent):
@@ -134,7 +156,9 @@ def test_project_lock_rejects_concurrent_run(tmp_path):
     store = ProjectStore(tmp_path / "runtime.sqlite3")
     store.create_project("p1", tmp_path, "demo")
 
-    with store.project_lock("p1"):
-        with pytest.raises(RuntimeError, match="already running"):
-            with store.project_lock("p1"):
-                pass
+    with (
+        store.project_lock("p1"),
+        pytest.raises(RuntimeError, match="already running"),
+        store.project_lock("p1"),
+    ):
+        pass
