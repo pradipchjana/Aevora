@@ -181,7 +181,7 @@ class EvaluatorService:
                 )
                 for record in records:
                     if (
-                        record["asset_type"] in {"narration", "music"}
+                        record["asset_type"] in {"narration", "music", "sound_effect"}
                         and Path(record["file_path"]).suffix.lower() == ".wav"
                     ):
                         audio_checks = inspect_audio(
@@ -218,7 +218,12 @@ class EvaluatorService:
                             and composition.get("config", {}).get("narration")
                             or composition
                             and composition.get("config", {}).get("music")
+                            or composition
+                            and composition.get("config", {}).get("sound_effects")
                         ),
+                        loudness_target_lufs=self.policy.audio_loudness_target_lufs,
+                        loudness_tolerance_lu=self.policy.audio_loudness_tolerance_lu,
+                        true_peak_limit_dbtp=self.policy.audio_true_peak_limit_dbtp,
                     )[0]
                 )
             score, status = score_checks(checks, self.policy.pass_threshold)

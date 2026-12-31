@@ -17,6 +17,9 @@ def validate_video(
     expected_fps: int | None = None,
     expected_duration: float | None = None,
     expect_audio: bool | None = None,
+    loudness_target_lufs: float | None = None,
+    loudness_tolerance_lu: float = 2.0,
+    true_peak_limit_dbtp: float = -1.0,
 ) -> tuple[list[Check], dict]:
     probe = shutil.which("ffprobe")
     if not path.is_file() or path.stat().st_size == 0:
@@ -165,6 +168,81 @@ def validate_video(
                     automatic=True,
                 )
             )
+        if audio and loudness_target_lufs is not None:
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                checks.append(
+                    Check(
+                        "audio.loudness_measurement",
+                        False,
+                        "medium",
+                        "FFmpeg is unavailable; install it to measure output loudness",
+                        {},
+                        category="infrastructure_error",
+                    )
+                )
+            else:
+                from aevora.compositor.ffmpeg import FFmpeg
+
+                try:
+                    measured = FFmpeg(ffmpeg).measure_loudness(
+                        path,
+                        integrated_target=loudness_target_lufs,
+                        true_peak_target=true_peak_limit_dbtp,
+                    )
+                except RuntimeError as exc:
+                    checks.append(
+                        Check(
+                            "audio.loudness_measurement",
+                            False,
+                            "medium",
+                            str(exc),
+                            {"path": str(path)},
+                            category="infrastructure_error",
+                        )
+                    )
+                else:
+                    integrated = measured["integrated_lufs"]
+                    true_peak = measured["true_peak_dbtp"]
+                    in_range = abs(integrated - loudness_target_lufs) <= loudness_tolerance_lu
+                    checks.extend(
+                        [
+                            Check(
+                                "audio.integrated_loudness",
+                                in_range,
+                                "medium" if not in_range else "none",
+                                (
+                                    f"Integrated loudness is {integrated:.1f} LUFS; "
+                                    f"target is {loudness_target_lufs:.1f} ± "
+                                    f"{loudness_tolerance_lu:.1f} LU"
+                                )
+                                if not in_range
+                                else None,
+                                {
+                                    "measured_lufs": integrated,
+                                    "target_lufs": loudness_target_lufs,
+                                    "tolerance_lu": loudness_tolerance_lu,
+                                },
+                                category="audio_issue",
+                            ),
+                            Check(
+                                "audio.true_peak",
+                                true_peak <= true_peak_limit_dbtp,
+                                "high" if true_peak > true_peak_limit_dbtp else "none",
+                                (
+                                    f"True peak is {true_peak:.1f} dBTP; maximum is "
+                                    f"{true_peak_limit_dbtp:.1f} dBTP"
+                                )
+                                if true_peak > true_peak_limit_dbtp
+                                else None,
+                                {
+                                    "measured_dbtp": true_peak,
+                                    "maximum_dbtp": true_peak_limit_dbtp,
+                                },
+                                category="audio_issue",
+                            ),
+                        ]
+                    )
         ffmpeg = shutil.which("ffmpeg")
         if ffmpeg:
             black = subprocess.run(

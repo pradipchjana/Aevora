@@ -200,6 +200,49 @@ def test_video_validation_reports_missing_ffprobe(tmp_path, monkeypatch):
     assert checks[0].category == "infrastructure_error"
 
 
+def test_video_validation_checks_integrated_loudness_and_true_peak(tmp_path, monkeypatch):
+    output = tmp_path / "video.mp4"
+    output.write_bytes(b"mp4")
+    monkeypatch.setattr(
+        "aevora.evaluator.validators.video.shutil.which",
+        lambda name: f"/usr/bin/{name}",
+    )
+
+    def run(command, **kwargs):
+        if command[0].endswith("ffprobe"):
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout=json.dumps({
+                    "format": {"duration": "2"},
+                    "streams": [
+                        {"codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "30/1"},
+                        {"codec_type": "audio", "duration": "2"},
+                    ],
+                }),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("aevora.evaluator.validators.video.subprocess.run", run)
+    monkeypatch.setattr(
+        "aevora.compositor.ffmpeg.FFmpeg.measure_loudness",
+        lambda *_args, **_kwargs: {
+            "integrated_lufs": -16.5,
+            "true_peak_dbtp": -0.5,
+            "loudness_range_lu": 8.0,
+        },
+    )
+    checks, _ = validate_video(
+        output,
+        loudness_target_lufs=-16,
+        loudness_tolerance_lu=2,
+        true_peak_limit_dbtp=-1,
+    )
+    assert next(check for check in checks if check.name == "audio.integrated_loudness").passed
+    assert not next(check for check in checks if check.name == "audio.true_peak").passed
+
+
 def test_manifest_schema_and_asset_hash_mismatch_are_reported(tmp_path):
     _, project, project_dir = make_project(tmp_path, ((255, 255, 255),))
     (project_dir / "scene_manifest.json").write_text('{"scenes": [{"id": "broken"}]}')

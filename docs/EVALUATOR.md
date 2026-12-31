@@ -12,8 +12,8 @@ video, and evaluation policy. Changing an input or policy causes a new run.
 | Manifest | Existing file, Pydantic schema, positive duration, camera planes, objects, explicit lights, referenced files |
 | Frames | Numbered contiguous PNG files, CRC/decoding, dimensions, expected count, nearly black frames |
 | Assets | Asset file existence, recorded size/hash, supported image/audio media integrity |
-| Audio | WAV integrity, sample rate, silence, clipping, project narration duration alignment |
-| Video | MP4 existence, ffprobe video/audio streams, resolution, FPS, duration and A/V duration; optional FFmpeg black-section detection |
+| Audio | WAV integrity, sample rate, silence, clipping, project narration duration alignment, final integrated LUFS and true peak |
+| Video | MP4 existence, ffprobe video/audio/subtitle streams, resolution, FPS, duration and A/V duration; optional FFmpeg black-section detection |
 
 The evaluator does not infer object presence with image processing. The optional
 vision adapter samples the middle frame and asks an Ollama vision model to
@@ -40,7 +40,10 @@ written to `<project-dir>/evaluation.json`, for example:
   "max_repair_attempts": 3,
   "per_scene_attempts": 1,
   "black_luminance_threshold": 12,
-  "black_pixel_fraction": 0.98
+  "black_pixel_fraction": 0.98,
+  "audio_loudness_target_lufs": -16,
+  "audio_loudness_tolerance_lu": 2,
+  "audio_true_peak_limit_dbtp": -1
 }
 ```
 
@@ -74,7 +77,9 @@ aevora status <project-id>
 ```
 
 `evaluate --assets` evaluates indexed assets only. `--video` includes video
-checks; ffprobe is required and FFmpeg black detection runs when available.
+checks; ffprobe is required and FFmpeg black detection and EBU R128 loudness
+measurement run when available. Loudness targets are configurable in
+`evaluation.json`.
 Evaluation and repair history is visible in `status` and in the SQLite runtime.
 `repair --resume` retries interrupted pending repair actions. A nonzero CLI
 result signals unresolved failed/needs-repair quality.
@@ -91,13 +96,11 @@ See [`examples/evaluation-report.json`](../examples/evaluation-report.json).
   dependencies and Chromium are installed (`docs/RENDERING.md`).
 - Narration repair requires the configured local speech provider to be
   available. The evaluator does not silently switch providers.
-- Audio analysis currently supports WAV. Other indexed audio formats are
-  integrity checked by the asset manager but do not receive silence/clipping
-  analysis.
+- Asset-level silence and clipping analysis currently supports WAV. The final
+  MP4 audio stream is measured using FFmpeg's `loudnorm` filter.
 - Black-frame checks use average decoded pixel luminance, so intentionally dark
   shots may be flagged. Adjust policy or review the finding.
 - Cross-scene visual consistency, object detection, and autonomous manifest
   editing are not implemented. VLM quality depends on a genuinely vision-capable
   local model and is not claimed as available until checked.
-- MP4 stream inspection and real encode validation require FFprobe/FFmpeg; this
-  development host did not have either installed.
+- MP4 stream inspection and audio loudness measurement require FFprobe/FFmpeg.
