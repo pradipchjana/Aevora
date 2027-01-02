@@ -17,6 +17,7 @@ from aevora.core.persistence import ProjectStore
 from aevora.providers.base import MediaResult, ProviderCapabilities
 from aevora.providers.image.base import ImageRequest
 from aevora.providers.image.local import LocalImageProvider
+from aevora.providers.music.base import MusicRequest
 from aevora.providers.registry import ProviderRegistry
 from aevora.providers.tts.base import TTSRequest
 from aevora.providers.tts.kokoro import KokoroTTSProvider
@@ -78,16 +79,44 @@ def test_registry_discovers_and_selects_providers():
         registry.get("image", "missing")
 
 
-def test_registered_music_provider_is_import_only(tmp_path):
+def test_registered_music_providers_include_import_and_procedural_options(tmp_path):
     forge = Aevora(output_dir=tmp_path)
     music_providers = [
         provider
         for provider in forge.provider_registry.list()
         if provider.capabilities.modality == "music"
     ]
-    assert [provider.provider_id for provider in music_providers] == ["local"]
+    assert [provider.provider_id for provider in music_providers] == ["local", "procedural"]
     assert music_providers[0].capabilities.import_supported
     assert not music_providers[0].capabilities.generation
+    assert music_providers[1].capabilities.generation
+
+
+def test_procedural_music_generates_and_reuses_project_asset(tmp_path):
+    forge = Aevora(output_dir=tmp_path)
+    project_dir = tmp_path / "procedural-music-project"
+    project_dir.mkdir()
+    forge.store.create_project("procedural-music-project", project_dir, "music test")
+    project = forge.open("procedural-music-project")
+    request = MusicRequest(
+        "soft underwater background music",
+        0.25,
+        mood="calm",
+        seed=7,
+    )
+
+    first = project.generate_music(request)
+    second = project.generate_music(request)
+
+    assert first["provider"] == "procedural"
+    assert first["mime_type"] == "audio/wav"
+    assert first["duration_seconds"] == pytest.approx(0.25, abs=1 / 24000)
+    assert first["cached"] is False
+    assert second["cached"] is True
+    with wave.open(first["file_path"], "rb") as audio:
+        assert audio.getnchannels() == 2
+        assert audio.getframerate() == 24000
+        assert any(audio.readframes(audio.getnframes()))
 
 
 def test_kokoro_provider_generates_hindi_wav_with_selected_voice(monkeypatch, tmp_path):
@@ -227,6 +256,57 @@ def test_imported_music_is_persisted_with_duration(tmp_path):
     asset = manager.import_file(source, "music")
     assert asset["duration_seconds"] == 1.0
     assert store.assets("p1", "music")[0]["provider"] == "user-import"
+
+
+def test_model_import_copies_validated_gltf_bundle_and_detects_changes(tmp_path):
+    _, _, manager = setup_project(tmp_path)
+    source_dir = tmp_path / "source-model"
+    (source_dir / "textures").mkdir(parents=True)
+    (source_dir / "buffers").mkdir()
+    main = source_dir / "ship.gltf"
+    main.write_text(
+        json.dumps({
+            "asset": {"version": "2.0"},
+            "buffers": [{"uri": "buffers/mesh.bin"}],
+            "images": [{"uri": "textures/albedo.png"}],
+        }),
+        encoding="utf-8",
+    )
+    (source_dir / "buffers" / "mesh.bin").write_bytes(b"geometry")
+    (source_dir / "textures" / "albedo.png").write_bytes(b"texture")
+
+    imported = manager.import_model(main)
+    cached = manager.import_model(main)
+
+    assert imported["asset_type"] == "model"
+    assert imported["generation"]["generation"]["format"] == "gltf"
+    assert (Path(imported["file_path"]).parent / "buffers" / "mesh.bin").is_file()
+    assert cached["asset_id"] == imported["asset_id"]
+    assert cached["cached"] is True
+    assert manager.validate_record(imported)
+
+    (Path(imported["file_path"]).parent / "textures" / "albedo.png").write_bytes(b"changed")
+    assert manager.validate_record(imported) is False
+    assert len(manager.validate_all()) == 1
+    assert manager.validate_all()[0]["valid"] is False
+
+
+def test_model_import_rejects_traversal_and_invalid_glb(tmp_path):
+    _, _, manager = setup_project(tmp_path)
+    source_dir = tmp_path / "unsafe-model"
+    source_dir.mkdir()
+    gltf = source_dir / "unsafe.gltf"
+    gltf.write_text(
+        json.dumps({"asset": {"version": "2.0"}, "buffers": [{"uri": "../outside.bin"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unsafe path"):
+        manager.import_model(gltf)
+
+    invalid_glb = source_dir / "broken.glb"
+    invalid_glb.write_bytes(b"not a glb file")
+    with pytest.raises(ValueError, match="truncated"):
+        manager.import_model(invalid_glb)
 
 
 def test_sound_effect_import_retains_timeline_and_volume_metadata(tmp_path):

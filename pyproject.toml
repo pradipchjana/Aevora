@@ -16,6 +16,7 @@ tts = [
     "kokoro>=0.9.4; python_version < '3.13'",
     "soundfile>=0.12; python_version < '3.13'",
 ]
+blender-mcp = ["mcp>=1.26.0,<2"]
 
 [project.scripts]
 aevora = "aevora.cli:app"

@@ -24,10 +24,11 @@ when the required tools and models are installed.
 | TypeScript | Implements the renderer request handling and scene construction | Adds typed interfaces around renderer inputs and makes the JS renderer easier to maintain. |
 | Three.js | Builds and renders 3D scenes | Provides a browser-based 3D engine for the SDK’s versioned scene documents. |
 | Playwright with Chromium | Opens the local scene page and captures rendered frames | Produces frame images from the same browser rendering path used by Three.js, without a separate native rendering stack. |
+| Blender | Optional local scene renderer | Renders the same validated scene documents to PNG frames in background mode. |
 
 The Python layer validates scene documents, schedules frames and persists
-render checkpoints. The TypeScript renderer handles the actual Three.js scene
-and image capture.
+render checkpoints. The TypeScript renderer handles Three.js scene rendering;
+the optional Blender backend uses Blender's bundled Python API.
 
 ## Composition and quality checks
 
@@ -49,8 +50,9 @@ Image, narration and music providers use modality-specific interfaces and a
 provider registry. The asset manager stores generated or imported files under
 the project and records their provider, request configuration, size and hash
 in SQLite. Local narration uses the macOS `say` and `afconvert` tools when
-available. In this repository version, image and music provider interfaces
-exist, but no local image or music generation backend is claimed as working.
+available. Image generation still requires a separately registered backend.
+Background music can be generated with Aevora's built-in procedural WAV
+synthesizer or imported from a local file; it is not AI music generation.
 
 ## Development tools
 

@@ -7,13 +7,15 @@
 | Image | `local` | Interface and capability error; no diffusion model/backend detected | None; no placeholder files |
 | TTS | `local-say` | macOS system speech; optional legacy provider | WAV when the host speech service is available |
 | TTS | `kokoro` | Optional local inference; package and `espeak-ng` required | 24 kHz WAV |
-| Music | `local` | Import-only; no generation model configured | Imported local audio |
+| Music | `procedural` | Built-in deterministic local synthesis | Stereo WAV ambient backing track |
+| Music | `local` | Import-only | Imported local audio |
 
 Ollama remains the text provider for script and storyboard generation. Its text
 chat API is not treated as an image generator. Ollama was installed but its
 service could not be reached in the implementation environment. No image or
-music model download is attempted. Kokoro downloads model and voice files from
-Hugging Face on first synthesis.
+music model download is attempted. The procedural music provider uses a simple
+local synthesizer; it is not an AI music model. Kokoro downloads model and voice
+files from Hugging Face on first synthesis.
 
 The contracts live in `aevora.providers.*.base`; providers declare
 modality, locality, generation support and options. `ProviderRegistry` selects
@@ -37,15 +39,15 @@ Project configuration is JSON to match the rest of the project formats. Put
   "providers": {
     "image": {"provider": "local", "model": null},
     "tts": {"provider": "kokoro", "model": "hexgrad/Kokoro-82M", "voice": "hf_alpha"},
-    "music": {"provider": "local", "model": null}
+    "music": {"provider": "procedural", "model": "aevora-synth-v1"}
   },
   "generation": {"reuse_existing_assets": true, "max_retries": 2}
 }
 ```
 
-Provider IDs can be overridden with `AEVORA_IMAGE_PROVIDER` and
-`AEVORA_TTS_PROVIDER`. Music is import-only for now. Models are not invented
-or selected automatically. Generation retries only provider failures
+Provider IDs can be overridden with `AEVORA_IMAGE_PROVIDER`,
+`AEVORA_TTS_PROVIDER`, and `AEVORA_MUSIC_PROVIDER`. Procedural music accepts a
+prompt, mood, genre, duration, intensity, and seed. Generation retries only provider failures
 explicitly classified as transient; schema, capability and validation failures
 are not retried.
 
@@ -79,6 +81,7 @@ aevora generate narration <project-id> --text "A single spoken segment"
 aevora generate narration <project-id> --voice Samantha --speed 175
 aevora generate narration <project-id> --provider kokoro --language hi --voice hf_alpha
 aevora generate images <project-id> --prompt "A nebula texture" --width 1024 --height 1024
+aevora generate music <project-id> --prompt "Calm underwater ambience" --duration 45 --provider procedural
 aevora generate music <project-id> --file ./music.wav
 aevora generate sound-effects <project-id> --file ./bubble.wav --at 12.4 --volume 0.6
 aevora captions <project-id> --language hi
@@ -89,8 +92,9 @@ aevora compose <project-id>
 
 Image generation fails with a capability explanation until a working provider
 is registered. Kokoro supports Hindi voices `hf_alpha`, `hf_beta`, `hm_omega`,
-and `hm_psi`; English defaults to `af_heart`. Music generation is disabled for
-now; `generate music --file` imports existing audio. Sound effects can be
+and `hm_psi`; English defaults to `af_heart`. The default procedural music
+provider generates a simple deterministic ambient WAV; `generate music --file`
+imports an existing audio file instead. Sound effects can be
 imported with a video start time; a dedicated local text-to-sound provider is
 not yet registered. `captions` aligns known scene narration with local WhisperX and
 writes `captions.srt`. Composition embeds it as a selectable MP4 subtitle track
@@ -135,8 +139,8 @@ planner are not yet implemented.
 - **No image provider:** install and configure a local diffusion backend, then
   implement/register its provider adapter. Aevora does not substitute
   Ollama text generation or create dummy images.
-- **Music generation unavailable:** music is import-only for now. Import an
-  audio file with `aevora generate music <project-id> --file <path>`.
+- **Need a more expressive music track:** the procedural provider synthesizes
+  simple ambient music locally; use `--file` to import a recorded soundtrack.
 - **No sound-effect generator:** import approved audio with
   `aevora generate sound-effects <project-id> --file <path> --at <seconds>`.
 - **Changed prompt/settings:** a new request hash causes regeneration; inspect

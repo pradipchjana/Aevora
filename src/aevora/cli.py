@@ -217,6 +217,19 @@ def assets_validate(project_id: str):
         raise typer.Exit(1)
 
 
+@assets_app.command("import-model")
+def import_model(
+    project_id: str,
+    file: str = typer.Option(..., help="Local GLB, glTF, FBX, or OBJ model"),
+):
+    try:
+        result = Aevora().open(project_id).import_model(file)
+        print(f"[green]{result['asset_id']}[/green] · {result['file_path']}")
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        print(f"[red]Model import failed:[/red] {exc}")
+        raise typer.Exit(1) from exc
+
+
 @generate_app.command("narration")
 def generate_narration(
     project_id: str,
@@ -284,6 +297,7 @@ def generate_music(
     file: str | None = typer.Option(None, help="Import an existing music file"),
     mood: str | None = typer.Option(None),
     genre: str | None = typer.Option(None),
+    intensity: float | None = typer.Option(None, min=0, max=1),
     seed: int | None = typer.Option(None),
     provider: str | None = typer.Option(None, help="Registered music provider ID"),
 ):
@@ -293,7 +307,7 @@ def generate_music(
             result = video.assets.import_file(file, "music")
         elif prompt:
             result = video.generate_music(
-                MusicRequest(prompt, duration, mood, genre, seed=seed),
+                MusicRequest(prompt, duration, mood, genre, intensity, seed=seed),
                 provider_id=provider,
             )
         else:
@@ -465,8 +479,12 @@ def render(
     project_id: str,
     scene: str = typer.Option(None, help="Render only this scene ID"),
     frames: str = typer.Option(None, help="Zero-based half-open frame range, e.g. 0:60"),
+    renderer: str = typer.Option(
+        "threejs",
+        help="Renderer: threejs, blender (MCP if configured), blender-cli, or blender-mcp",
+    ),
 ):
-    """Render a project or selected scene using the Three.js backend."""
+    """Render scene frames with Three.js or Blender."""
     frame_range = None
     if frames is not None:
         try:
@@ -477,9 +495,23 @@ def render(
 
     async def run():
         forge = Aevora()
+
+        def report_progress(progress):
+            step = max(1, progress.total // 20)
+            if progress.completed == 1 or progress.completed % step == 0:
+                print(
+                    f"[cyan]{progress.scene_id}[/cyan] · "
+                    f"{progress.completed}/{progress.total} frames"
+                )
+
         try:
             project = forge.open(project_id)
-            results = await project.render(scene_id=scene, frame_range=frame_range)
+            results = await project.render(
+                scene_id=scene,
+                frame_range=frame_range,
+                renderer=renderer,
+                on_progress=report_progress,
+            )
         except KeyError as exc:
             print(f"[red]{exc}[/red]")
             raise typer.Exit(2)

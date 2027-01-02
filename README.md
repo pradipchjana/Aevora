@@ -1,12 +1,13 @@
 # Aevora
 
-A local-first, extensible agentic SDK for video production. Aevora generates a structured video plan using a local Ollama model and can render versioned 3D scene manifests to PNG frames with Three.js.
+A local-first, extensible agentic SDK for video production. Aevora generates a structured video plan using a local Ollama model and can render versioned 3D scene manifests to PNG frames with Three.js or Blender.
 
 ## Requirements
 
-- macOS on Apple Silicon
+- macOS, Windows, or Linux
 - Python 3.12+
-- Node.js 20+ and npm (for rendering)
+- Node.js 20+ and npm (for Three.js rendering)
+- Blender (optional, for Blender rendering)
 - Ollama installed and running
 - A model already pulled locally (`ollama list` shows the exact model tag)
 
@@ -44,6 +45,15 @@ npx playwright install chromium
 See [Three.js rendering](docs/RENDERING.md) for the versioned scene schema,
 project layout, CLI, cache behavior, and troubleshooting.
 
+For Blender rendering, install Blender with `brew install blender` on macOS;
+see [Scene rendering](docs/RENDERING.md) to use generated scene documents or
+render a Blender-authored `.blend` file.
+
+To use a live Blender MCP add-on, install the optional client with
+`pip install -e ".[blender-mcp]"`, then configure `blender-mcp.json` in the
+project. See [Scene rendering](docs/RENDERING.md) for the loopback safety
+requirement and headless fallback behavior.
+
 ### Encode an MP4
 
 Install FFmpeg (including `libx264` and `ffprobe`) and compose rendered scenes:
@@ -52,16 +62,18 @@ Install FFmpeg (including `libx264` and `ffprobe`) and compose rendered scenes:
 # macOS
 brew install ffmpeg
 
-aevora compose <project-id>
-aevora compose --project <project-id> --output output/final.mp4 --resume
 aevora status <project-id>
-
 aevora providers list
 aevora providers check
+aevora render <project-id> --renderer blender
 aevora generate narration <project-id>
+aevora generate music <project-id> --prompt "Calm underwater cinematic ambience" --duration 45 --provider procedural
 aevora generate music <project-id> --file ./music.wav
+aevora compose <project-id>
+aevora compose --project <project-id> --output output/final.mp4 --resume
 aevora assets list <project-id>
 aevora assets validate <project-id>
+aevora assets import-model <project-id> --file ./models/submarine.glb
 ```
 
 The default output is `<project-dir>/output/final.mp4`. Composition reads the
@@ -74,6 +86,12 @@ For the complete prompt-to-MP4 procedure, see
 
 For local multimodal provider setup, generation commands, asset reuse, and
 provider limitations, see [Multimodal providers](docs/PROVIDERS.md).
+
+Blender rendering uses the same validated scene documents as the Three.js renderer.
+Install Blender and make `blender` available on `PATH`, or set
+`AEVORA_BLENDER_PATH` to its executable. Procedural music generation is built in
+and local; it creates a simple synthesized backing track rather than an AI-generated
+or recorded composition.
 
 For a summary of the languages, libraries and local tools used by the project,
 see [Technologies](docs/TECHNOLOGIES.md).
@@ -127,14 +145,15 @@ The database stores workflow state, not generated media blobs. Stage artefacts r
 - Mock mode for tests and offline development
 - Versioned Three.js scene manifest and deterministic frame evaluation
 - Headless Chromium PNG capture with scene/frame checkpoints and resume
+- Optional Blender rendering of generated or Blender-authored scenes
 - CLI render, per-scene selection, frame ranges and rendering status
 - FFmpeg MP4 composition, timeline validation and resumable composition jobs
 - Provider registry and SQLite-indexed project assets
 - Kokoro and macOS `say` narration providers, plus imported music assets
-- Narration-aligned SRT captions, timed imported sound effects, music ducking, loudness normalization and checks
+- Narration-aligned SRT captions, timed imported sound effects, procedural background music, music ducking, loudness normalization and checks
 - Explicit unavailable-provider checks for image and dedicated sound-effect generation
 
-Not yet implemented: local image/music generation backends and autonomous scene-manifest revision.
+Not yet implemented: a local image-generation backend and autonomous scene-manifest revision.
 
 ## Design rules
 

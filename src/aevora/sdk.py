@@ -2,6 +2,7 @@ import json
 import os
 import re
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,11 +20,13 @@ from aevora.providers.image.base import ImageRequest
 from aevora.providers.image.local import LocalImageProvider
 from aevora.providers.music.base import MusicRequest
 from aevora.providers.music.local import LocalMusicProvider
+from aevora.providers.music.procedural import ProceduralMusicProvider
 from aevora.providers.ollama import OllamaProvider
 from aevora.providers.registry import ProviderRegistry
 from aevora.providers.tts.base import TTSRequest
 from aevora.providers.tts.kokoro import KokoroTTSProvider
 from aevora.providers.tts.local import MacSayTTSProvider
+from aevora.rendering.protocol import RenderProgress
 from aevora.rendering.service import ProjectRenderService
 
 
@@ -55,7 +58,7 @@ class VideoProject:
         path = self.project_dir / "providers.json"
         config = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         section = config.get("providers", {}).get(modality, {})
-        default = {"image": "local", "tts": "kokoro", "music": "local"}[modality]
+        default = {"image": "local", "tts": "kokoro", "music": "procedural"}[modality]
         selected = (
             os.getenv(f"AEVORA_{modality.upper()}_PROVIDER")
             or section.get("provider")
@@ -207,6 +210,9 @@ class VideoProject:
             generation={"timeline_start": start_seconds, "volume": volume},
         )
 
+    def import_model(self, file: str | Path) -> dict:
+        return self.assets.import_model(file)
+
     def generate_subtitles(self, language: str = "en") -> dict[str, object]:
         manifest_path = self.project_dir / "scene_manifest.json"
         if not manifest_path.is_file():
@@ -315,9 +321,13 @@ class VideoProject:
         scene_id: str | None = None,
         frame_range: tuple[int, int] | None = None,
         force: bool = False,
+        renderer: str = "threejs",
+        on_progress: Callable[[RenderProgress], None] | None = None,
     ) -> list[dict[str, object]]:
         """Render selected scenes or frame ranges and persist scene checkpoints."""
-        return await self._render_service.render(scene_id, frame_range, force)
+        return await self._render_service.render(
+            scene_id, frame_range, force, renderer, on_progress
+        )
 
 
 class Aevora:
@@ -338,6 +348,7 @@ class Aevora:
         self.provider_registry.register(MacSayTTSProvider())
         self.provider_registry.register(KokoroTTSProvider())
         self.provider_registry.register(LocalMusicProvider())
+        self.provider_registry.register(ProceduralMusicProvider())
 
         registry = AgentRegistry()
         registry.register(ScriptwriterAgent(self.llm))
