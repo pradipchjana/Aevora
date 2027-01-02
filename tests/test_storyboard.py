@@ -62,6 +62,47 @@ async def test_storyboard_normalizes_known_renderer_aliases():
 
 
 @pytest.mark.asyncio
+async def test_storyboard_normalizes_metallic_material_aliases():
+    payload = {
+        "project_title": "Curd",
+        "scenes": [{
+            "id": "scene_01",
+            "title": "Milk",
+            "duration_seconds": 2,
+            "narration": "Warm the milk.",
+            "visual_description": "A metal pot of milk.",
+            "render": {
+                "objects": [{
+                    "id": "pot",
+                    "type": "cylinder",
+                    "material": {"type": "metallic", "color": "#aaaaaa", "metallic": 0.8},
+                }],
+                "style": {
+                    "defaultMaterial": {"type": "metallic", "metallic": 0.6},
+                },
+            },
+        }],
+    }
+
+    class Provider:
+        async def generate(self, **kwargs):
+            return json.dumps(payload)
+
+    script = ScriptDocument(
+        title="Curd",
+        target_duration_seconds=2,
+        sections=[{"heading": "Milk", "narration": "Warm the milk.", "estimated_seconds": 2}],
+    )
+    result = await StoryboardAgent(Provider()).run({"script": script})
+    scene = result["manifest"].scenes[0].render
+
+    assert scene.objects[0].material.type == "standard"
+    assert scene.objects[0].material.metalness == 0.8
+    assert scene.style.default_material.type == "standard"
+    assert scene.style.default_material.metalness == 0.6
+
+
+@pytest.mark.asyncio
 async def test_storyboard_adds_cinematic_fallbacks_and_title():
     payload = {
         "project_title": "Fallback scene",

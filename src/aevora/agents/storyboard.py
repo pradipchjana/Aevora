@@ -38,6 +38,8 @@ def _normalize_render_aliases(data: dict) -> dict:
             "metalness": 0.15,
         })
 
+        _normalize_material_aliases(style.get("defaultMaterial"))
+
         objects = render["objects"]
         if not objects:
             objects.append({
@@ -113,6 +115,7 @@ def _normalize_render_aliases(data: dict) -> dict:
             if not isinstance(obj, dict) or not isinstance(obj.get("material"), dict):
                 continue
             material = obj["material"]
+            _normalize_material_aliases(material)
             if material.get("type") == "emissive":
                 material["type"] = "standard"
                 material.setdefault("emissive", material.get("color", "#ffffff"))
@@ -135,6 +138,16 @@ def _normalize_render_aliases(data: dict) -> dict:
             if easing in aliases:
                 animation["easing"] = aliases[easing]
     return data
+
+
+def _normalize_material_aliases(material: object) -> None:
+    """Translate common Three.js material names into the scene schema."""
+    if not isinstance(material, dict):
+        return
+    if material.get("type") == "metallic":
+        material["type"] = "standard"
+    if "metallic" in material:
+        material.setdefault("metalness", material.pop("metallic"))
 
 
 class StoryboardAgent(Agent):
