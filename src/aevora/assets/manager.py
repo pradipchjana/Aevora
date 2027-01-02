@@ -6,11 +6,14 @@ import hashlib
 import json
 import mimetypes
 import re
+import shlex
 import shutil
+import struct
 import subprocess
 import wave
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from aevora.core.persistence import ProjectStore
@@ -83,6 +86,129 @@ def validate_media(path: Path, asset_type: str, mime_type: str) -> float | None:
             raise ValueError("Provider output is not a valid non-empty WAV file")
         return duration
     return None
+
+
+def _model_bundle(source: Path) -> tuple[str, list[tuple[Path, str]]]:
+    root = source.parent.resolve()
+    files: dict[str, Path] = {}
+
+    def include(relative: str) -> Path:
+        uri = urlsplit(relative)
+        decoded = unquote(uri.path)
+        candidate = Path(decoded)
+        if (
+            uri.scheme
+            or uri.netloc
+            or candidate.is_absolute()
+            or "\\" in decoded
+            or ".." in candidate.parts
+        ):
+            raise ValueError(f"Model bundle contains an unsafe path: {relative}")
+        path = (root / candidate).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError(f"Model bundle references a missing or external file: {relative}")
+        files[path.relative_to(root).as_posix()] = path
+        return path
+
+    main = include(source.name)
+    suffix = source.suffix.lower()
+    if suffix == ".glb":
+        if main.stat().st_size < 20:
+            raise ValueError("GLB file is truncated")
+        with main.open("rb") as file:
+            magic, version, declared_size = struct.unpack("<4sII", file.read(12))
+            if magic != b"glTF" or version != 2 or declared_size != main.stat().st_size:
+                raise ValueError("GLB file has an invalid glTF 2.0 header")
+            offset = 12
+            document = None
+            while offset < declared_size:
+                chunk_header = file.read(8)
+                if len(chunk_header) != 8:
+                    raise ValueError("GLB file contains a truncated chunk header")
+                chunk_length, chunk_type = struct.unpack("<I4s", chunk_header)
+                offset += 8
+                if chunk_length % 4 or offset + chunk_length > declared_size:
+                    raise ValueError("GLB file contains an invalid chunk length")
+                if document is None:
+                    if chunk_type != b"JSON":
+                        raise ValueError("GLB file must begin with a JSON chunk")
+                    try:
+                        document = json.loads(file.read(chunk_length).rstrip(b" \t\r\n\0"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise ValueError("GLB JSON chunk is invalid") from exc
+                else:
+                    file.seek(chunk_length, 1)
+                offset += chunk_length
+        if not isinstance(document, dict) or not str(
+            document.get("asset", {}).get("version", "")
+        ).startswith("2."):
+            raise ValueError("Only glTF 2.0 assets are supported")
+    elif suffix == ".gltf":
+        try:
+            document = json.loads(main.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("glTF file is not valid UTF-8 JSON") from exc
+        if not isinstance(document, dict) or not str(
+            document.get("asset", {}).get("version", "")
+        ).startswith("2."):
+            raise ValueError("Only glTF 2.0 assets are supported")
+    else:
+        document = None
+
+    if document is not None:
+        for resource in (*document.get("buffers", []), *document.get("images", [])):
+            uri = resource.get("uri") if isinstance(resource, dict) else None
+            if uri is None:
+                continue
+            if not isinstance(uri, str):
+                raise TypeError("glTF resource URI values must be strings")
+            if uri.startswith("data:"):
+                continue
+            resource_path = include(uri.split("?", 1)[0].split("#", 1)[0])
+            byte_length = resource.get("byteLength") if isinstance(resource, dict) else None
+            if byte_length is not None and resource_path.stat().st_size < byte_length:
+                raise ValueError(f"glTF resource is shorter than its byteLength: {uri}")
+    elif suffix == ".obj":
+        text = main.read_text(encoding="utf-8", errors="strict")
+        records = [line.split(maxsplit=1)[0] for line in text.splitlines() if line.split()]
+        if "v" not in records or "f" not in records:
+            raise ValueError("OBJ file must contain vertex and face records")
+        material_paths = []
+        for line in text.splitlines():
+            if line.startswith("mtllib "):
+                material_paths.extend(shlex.split(line[7:]))
+        for relative in material_paths:
+            material = include(relative)
+            for line in material.read_text(encoding="utf-8", errors="strict").splitlines():
+                command = line.split(maxsplit=1)
+                if len(command) == 2 and command[0].lower() in {
+                    "map_ka",
+                    "map_kd",
+                    "map_ks",
+                    "map_ke",
+                    "map_ns",
+                    "map_d",
+                    "bump",
+                    "map_bump",
+                    "disp",
+                    "decal",
+                    "norm",
+                }:
+                    texture = shlex.split(command[1])[-1]
+                    include(texture)
+    elif suffix == ".fbx":
+        with main.open("rb") as file:
+            header = file.read(1024)
+        if not header.startswith(b"Kaydara FBX Binary") and b"FBXHeaderExtension" not in header:
+            raise ValueError("FBX file has an invalid header")
+        sidecar = root / f"{source.stem}.fbm"
+        if sidecar.is_dir():
+            for path in sidecar.rglob("*"):
+                if path.is_file():
+                    include(path.relative_to(root).as_posix())
+    else:
+        raise ValueError("Supported model formats are GLB, glTF, FBX, and OBJ")
+    return suffix[1:], [(path, relative) for relative, path in sorted(files.items())]
 
 
 class AssetManager:
@@ -207,6 +333,67 @@ class AssetManager:
             generation={"source": Path(source).name, **(generation or {})},
         )
 
+    def import_model(self, source: str | Path) -> dict:
+        source_path = Path(source).expanduser().resolve()
+        if not source_path.is_file() or source_path.stat().st_size == 0:
+            raise FileNotFoundError(f"Model asset is missing or empty: {source_path}")
+        model_format, bundle = _model_bundle(source_path)
+        digest = hashlib.sha256()
+        bundle_metadata = []
+        for path, relative in bundle:
+            file_hash = file_sha256(path)
+            digest.update(relative.encode("utf-8"))
+            digest.update(file_hash.encode("ascii"))
+            bundle_metadata.append({"path": relative, "sha256": file_hash, "size": path.stat().st_size})
+        bundle_hash = digest.hexdigest()
+        generation = {
+            "format": model_format,
+            "root_file": source_path.name,
+            "bundle_files": bundle_metadata,
+        }
+        request_data = {
+            "source_sha256": bundle_hash,
+            "source_name": source_path.name,
+            "asset_type": "model",
+            "provider": "user-import",
+            "model": None,
+            "generation": generation,
+        }
+        identity = json.dumps(request_data, sort_keys=True, separators=(",", ":"))
+        request_hash = hashlib.sha256(identity.encode()).hexdigest()
+        cached = self.store.cached_asset(self.project_id, request_hash)
+        if cached and self.validate_record(cached):
+            self.store.record_asset_cached(self.project_id, cached["asset_id"], request_hash)
+            return {**cached, "cached": True}
+
+        destination_dir = self.asset_dir / "model" / bundle_hash[:24]
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        for path, relative in bundle:
+            destination = destination_dir / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.is_file() and file_sha256(destination) == file_sha256(path):
+                continue
+            shutil.copy2(path, destination)
+        main_path = destination_dir / source_path.name
+        record = {
+            "asset_id": uuid4().hex,
+            "asset_type": "model",
+            "scene_id": None,
+            "file_path": str(main_path),
+            "mime_type": mimetypes.guess_type(main_path.name)[0] or "application/octet-stream",
+            "file_size": main_path.stat().st_size,
+            "sha256": file_sha256(main_path),
+            "provider": "user-import",
+            "model": None,
+            "generation": request_data,
+            "duration_seconds": None,
+        }
+        self.store.begin_asset_job(
+            self.project_id, request_hash, "user-import", None, request_data
+        )
+        self.store.complete_asset_job(self.project_id, request_hash, record)
+        return {**record, "request_hash": request_hash, "status": "completed", "cached": False}
+
     def register_file(
         self,
         source: str | Path,
@@ -277,11 +464,26 @@ class AssetManager:
     def validate_record(record: dict) -> bool:
         path = Path(record["file_path"])
         try:
-            return (
+            valid_main = (
                 path.is_file()
                 and path.stat().st_size == record["file_size"]
                 and file_sha256(path) == record["sha256"]
             )
+            if not valid_main:
+                return False
+            generation = record.get("generation", {}).get("generation", {})
+            for bundled in generation.get("bundle_files", []):
+                relative = Path(bundled["path"])
+                if relative.is_absolute() or ".." in relative.parts:
+                    return False
+                bundled_path = path.parent / relative
+                if (
+                    not bundled_path.is_file()
+                    or bundled_path.stat().st_size != bundled["size"]
+                    or file_sha256(bundled_path) != bundled["sha256"]
+                ):
+                    return False
+            return True
         except OSError:
             return False
 

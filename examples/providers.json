@@ -2,7 +2,7 @@
   "providers": {
     "image": {"provider": "local", "model": null},
     "tts": {"provider": "local-say", "model": null, "voice": null},
-    "music": {"provider": "local", "model": null}
+    "music": {"provider": "procedural", "model": "aevora-synth-v1"}
   },
   "generation": {
     "reuse_existing_assets": true,
