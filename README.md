@@ -22,11 +22,12 @@ pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-Set `OLLAMA_MODEL` to the exact tag shown by `ollama list`. The starter reads environment variables directly; it does not automatically load `.env`.
+Edit `.env` and set `OLLAMA_MODEL` to the exact tag shown by `ollama list`.
+The app loads `.env` automatically. This setup uses local Ollama and local media
+providers, so it does not require API keys.
 
 ```bash
 ollama list
-export OLLAMA_MODEL="<installed-model-tag>"
 aevora doctor
 aevora create "A 45-second 3D explainer about how black holes bend light"
 ```

@@ -19,3 +19,4 @@ output/
 node_modules/
 dist/
 workspace/
+.vscode/

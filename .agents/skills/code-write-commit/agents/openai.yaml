@@ -1,0 +1,4 @@
+interface:
+  display_name: "Code and Commit"
+  short_description: "Write maintainable code and prepare clean commits"
+  default_prompt: "Use $code-write-commit to implement this change with clear boundaries and reviewable commits."

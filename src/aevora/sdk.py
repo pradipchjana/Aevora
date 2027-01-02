@@ -6,6 +6,8 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
+from dotenv import load_dotenv
+
 from aevora.agents.scriptwriter import ScriptwriterAgent
 from aevora.agents.storyboard import StoryboardAgent
 from aevora.assets import AssetManager
@@ -28,6 +30,8 @@ from aevora.providers.tts.kokoro import KokoroTTSProvider
 from aevora.providers.tts.local import MacSayTTSProvider
 from aevora.rendering.protocol import RenderProgress
 from aevora.rendering.service import ProjectRenderService
+
+load_dotenv()
 
 
 class VideoProject:
