@@ -158,7 +158,7 @@ The Python/Node JSON request has this shape:
 The real `scene` field contains the validated document and all defaults; the
 Node response returns the rendered frame indices and PNG paths. Python checks
 PNG signatures and dimensions, computes SHA-256 hashes, and persists paths and
-hashes in the existing `.aevora/runtime.sqlite3`.
+hashes in the workspace's `.aevora.sqlite3` runtime database.
 
 ## Render and resume
 

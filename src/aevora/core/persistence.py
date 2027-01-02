@@ -109,6 +109,83 @@ class ProjectStore:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self._initialise()
 
+    @staticmethod
+    def migrate_legacy_database(legacy: Path, destination: Path) -> bool:
+        """Move the old nested runtime database into the workspace root safely."""
+        if not legacy.is_file():
+            return False
+        if destination.exists():
+            raise RuntimeError(
+                f"Both legacy and current runtime databases exist: {legacy} and {destination}. "
+                "Resolve the database copies before starting Aevora."
+            )
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        old_lock_dir = legacy.parent / "locks"
+        held_locks = []
+        if old_lock_dir.is_dir():
+            for lock_path in sorted(old_lock_dir.glob("*.lock")):
+                handle = lock_path.open("a+")
+                try:
+                    _lock_file(handle)
+                except OSError as exc:
+                    handle.close()
+                    for held_path, held_handle in held_locks:
+                        _unlock_file(held_handle)
+                        held_handle.close()
+                    if _lock_is_busy(exc):
+                        raise RuntimeError(
+                            "Cannot move the runtime database while a project is active. "
+                            "Wait for the project run to finish and retry."
+                        ) from exc
+                    raise
+                held_locks.append((lock_path, handle))
+
+        try:
+            source_db = sqlite3.connect(legacy, timeout=30)
+            try:
+                destination_db = sqlite3.connect(destination, timeout=30)
+                try:
+                    source_db.backup(destination_db)
+                    destination_db.commit()
+                    result = destination_db.execute("PRAGMA integrity_check").fetchone()
+                    if not result or result[0] != "ok":
+                        raise RuntimeError(
+                            "The migrated runtime database failed its integrity check"
+                        )
+                finally:
+                    destination_db.close()
+            finally:
+                source_db.close()
+
+            legacy.unlink()
+            for suffix in ("-wal", "-shm"):
+                Path(f"{legacy}{suffix}").unlink(missing_ok=True)
+            old_lock_paths = [path for path, _ in held_locks]
+            for _, handle in held_locks:
+                _unlock_file(handle)
+                handle.close()
+            held_locks.clear()
+            for lock_path in old_lock_paths:
+                lock_path.unlink(missing_ok=True)
+            try:
+                old_lock_dir.rmdir()
+            except OSError:
+                pass
+            try:
+                legacy.parent.rmdir()
+            except OSError:
+                pass
+            return True
+        except Exception:
+            if legacy.exists():
+                destination.unlink(missing_ok=True)
+            raise
+        finally:
+            for _, handle in held_locks:
+                _unlock_file(handle)
+                handle.close()
+
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=30)
         db.row_factory = sqlite3.Row
@@ -136,6 +213,21 @@ class ProjectStore:
             db.execute("PRAGMA journal_mode = WAL")
             initialise_schema(db)
 
+    def normalize_project_directories(self, workspace: Path) -> None:
+        """Anchor legacy relative project paths to the canonical workspace."""
+        root = workspace.resolve()
+        with self._transaction() as db:
+            rows = db.execute("SELECT project_id,project_dir FROM projects").fetchall()
+            for row in rows:
+                project_id = str(row["project_id"])
+                current = Path(str(row["project_dir"]))
+                if current.is_absolute() or Path(project_id).name != project_id:
+                    continue
+                db.execute(
+                    "UPDATE projects SET project_dir=? WHERE project_id=?",
+                    (str(root / project_id), project_id),
+                )
+
     @staticmethod
     def _event(
         db: sqlite3.Connection,
@@ -155,13 +247,13 @@ class ProjectStore:
     @contextmanager
     def project_lock(self, project_id: str) -> Iterator[None]:
         """Prevent two local processes from mutating one project at the same time."""
-        self.project(project_id)  # Validate the ID before deriving a lock path.
-        lock_dir = self.database.parent / "locks"
-        lock_dir.mkdir(parents=True, exist_ok=True)
+        project = self.project(project_id)
+        project_dir = Path(project["project_dir"])
+        project_dir.mkdir(parents=True, exist_ok=True)
         import hashlib
 
         lock_name = hashlib.sha256(project_id.encode("utf-8")).hexdigest() + ".lock"
-        with (lock_dir / lock_name).open("a+") as handle:
+        with (project_dir / f".aevora-{lock_name}").open("a+") as handle:
             try:
                 _lock_file(handle)
             except OSError as exc:

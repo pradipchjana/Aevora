@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
 from aevora.agents.scriptwriter import ScriptwriterAgent
 from aevora.agents.storyboard import StoryboardAgent
@@ -31,7 +31,9 @@ from aevora.providers.tts.local import MacSayTTSProvider
 from aevora.rendering.protocol import RenderProgress
 from aevora.rendering.service import ProjectRenderService
 
-load_dotenv()
+_ENV_FILE = find_dotenv(usecwd=True)
+if _ENV_FILE:
+    load_dotenv(_ENV_FILE)
 
 
 class VideoProject:
@@ -344,9 +346,19 @@ class Aevora:
     ):
         model = model or os.getenv("OLLAMA_MODEL", "qwen3:8b")
         base_url = ollama_base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        self.output_dir = Path(output_dir or os.getenv("AEVORA_WORKSPACE", "./workspace"))
+        configured_workspace = output_dir or os.getenv("AEVORA_WORKSPACE", "./workspace")
+        workspace_path = Path(configured_workspace).expanduser()
+        if not workspace_path.is_absolute() and output_dir is None and _ENV_FILE:
+            workspace_path = Path(_ENV_FILE).resolve().parent / workspace_path
+        self.output_dir = workspace_path.resolve()
         self.llm = OllamaProvider(model=model, base_url=base_url)
-        self.store = ProjectStore(self.output_dir / ".aevora" / "runtime.sqlite3")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        runtime_database = self.output_dir / ".aevora.sqlite3"
+        ProjectStore.migrate_legacy_database(
+            self.output_dir / ".aevora" / "runtime.sqlite3", runtime_database
+        )
+        self.store = ProjectStore(runtime_database)
+        self.store.normalize_project_directories(self.output_dir)
         self.provider_registry = ProviderRegistry()
         self.provider_registry.register(LocalImageProvider())
         self.provider_registry.register(MacSayTTSProvider())
@@ -373,7 +385,6 @@ class Aevora:
     async def create(self, prompt: str) -> VideoProject:
         if not prompt.strip():
             raise ValueError("Prompt cannot be empty")
-        self.output_dir.mkdir(parents=True, exist_ok=True)
         project_id = re.sub(r"[^a-zA-Z0-9-]+", "-", prompt.lower()).strip("-")[:32]
         project_id = f"{project_id or 'video'}-{uuid4().hex[:8]}"
         project_dir = self.output_dir / project_id

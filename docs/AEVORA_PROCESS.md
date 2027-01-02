@@ -1,8 +1,8 @@
 # Aevora end-to-end process
 
 This guide covers the local workflow from a prompt to a validated MP4. Aevora
-stores project files under `workspace/` by default and runtime state in
-`workspace/.aevora/runtime.sqlite3`.
+stores one folder per project under `workspace/` by default. Shared runtime
+state is in the hidden `workspace/.aevora.sqlite3` file.
 
 ## 1. Install requirements
 

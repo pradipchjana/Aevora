@@ -24,7 +24,9 @@ cp .env.example .env
 
 Edit `.env` and set `OLLAMA_MODEL` to the exact tag shown by `ollama list`.
 The app loads `.env` automatically. This setup uses local Ollama and local media
-providers, so it does not require API keys.
+providers, so it does not require API keys. Relative `AEVORA_WORKSPACE` paths
+are anchored to the `.env` file, so invoking Aevora from another directory
+still uses the same workspace.
 
 ```bash
 ollama list
@@ -116,7 +118,7 @@ asyncio.run(main())
 
 ## Persistent runtime (v0.2)
 
-The runtime database is stored at `workspace/.aevora/runtime.sqlite3` (SQLite WAL mode). It contains projects, runs, stage attempts, checkpoints and an append-only event log. Each completed stage saves a serialised snapshot of the accumulated workflow state. The stage input fingerprint is SHA-256 over the stage name and canonical state; a checkpoint is reused only when that fingerprint matches. A changed upstream result therefore invalidates downstream work naturally.
+The runtime database is stored as the hidden file `workspace/.aevora.sqlite3` (SQLite WAL mode), beside the per-project folders. Each project has one folder, `workspace/<project-id>/`; project locks live inside that folder. The database contains project records, runs, stage attempts, checkpoints and an append-only event log. Each completed stage saves a serialised snapshot of the accumulated workflow state. The stage input fingerprint is SHA-256 over the stage name and canonical state; a checkpoint is reused only when that fingerprint matches. A changed upstream result therefore invalidates downstream work naturally. Existing workspaces are migrated from `workspace/.aevora/runtime.sqlite3` on the next app start.
 
 ```bash
 # Inspect a project's stage state
