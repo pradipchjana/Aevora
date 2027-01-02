@@ -94,8 +94,8 @@ async def test_storyboard_adds_cinematic_fallbacks_and_title():
     result = await StoryboardAgent(Provider()).run({"script": script})
     scene = result["manifest"].scenes[0].render
 
-    assert scene.resolution.width == 1920
-    assert scene.resolution.height == 1080
+    assert scene.resolution.width == 1080
+    assert scene.resolution.height == 1920
     assert len(scene.lights) == 2
     assert any(obj.type == "torus" for obj in scene.objects)
     assert any(obj.type == "text" and obj.text == "A clear subject" for obj in scene.objects)

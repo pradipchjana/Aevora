@@ -17,7 +17,7 @@ def _normalize_render_aliases(data: dict) -> dict:
         render.setdefault("sceneId", scene_id)
         render.setdefault("duration", duration)
         render.setdefault("fps", data.get("fps", 30))
-        render.setdefault("resolution", {"width": 1920, "height": 1080})
+        render.setdefault("resolution", {"width": 1080, "height": 1920})
         render.setdefault("camera", {
             "position": [0, 1, 8],
             "lookAt": [0, 0, 0],
@@ -30,6 +30,7 @@ def _normalize_render_aliases(data: dict) -> dict:
         style = render.setdefault("style", {})
         style.setdefault("name", "cinematic")
         style.setdefault("background", "#101522")
+        style.setdefault("lightingPreset", "soft_cinematic")
         style.setdefault("defaultMaterial", {
             "type": "standard",
             "color": "#4f8cff",
@@ -152,7 +153,7 @@ Return JSON matching:
 {{
  "project_title":"string",
  "style":"cinematic 3D",
- "aspect_ratio":"16:9",
+ "aspect_ratio":"9:16",
  "fps":30,
  "scenes":[
   {{
@@ -169,7 +170,9 @@ Return JSON matching:
     "sceneId":"scene_01",
     "duration":10,
     "fps":30,
-    "resolution":{{"width":1920,"height":1080}},
+    "resolution":{{"width":1080,"height":1920}},
+    "renderSettings":{{"engine":"eevee","samples":64,"quality":"standard",
+      "shadowQuality":"medium","motionBlur":false}},
     "camera":{{"position":[0,1,8],"lookAt":[0,0,0],"fov":45}},
     "objects":[
      {{"id":"main-object","type":"sphere","position":[0,0,0],"scale":[1,1,1],
@@ -184,7 +187,8 @@ Return JSON matching:
      {{"target":"main-object","property":"rotation","from":[0,0,0],
        "to":[0,6.28,0],"start":0,"end":10,"easing":"linear"}}
     ],
-    "style":{{"name":"cinematic","background":"#101522"}},
+    "style":{{"name":"cinematic","background":"#101522",
+      "lightingPreset":"soft_cinematic"}},
     "transition":"cut"
    }}
   }}
@@ -194,10 +198,12 @@ Create one scene per script section. Keep scene IDs sequential. The nested rende
 sceneId must match the storyboard id and its duration must match duration_seconds.
 Build a distinct, editorial 3D composition using only the supported primitives
 (sphere, box, plane, cylinder, torus, text, particles), materials and lights.
-Use a clear subject in the foreground, 2 or 3 supporting elements, a deliberate
-camera angle, and one restrained motion per subject. Add a short exact title as
-the 'text' object and keep narration text out of the 3D scene unless it is a
-short label. Use absolute-time animations and ease-in-out camera movement.
+Compose vertically for 9:16: keep the key subject and title within the central
+portrait-safe area, with layered foreground and background depth. Use a clear
+subject in the foreground, 2 or 3 supporting elements, a deliberate camera
+angle, and one restrained motion per subject. Add a short exact title as the
+'text' object and keep narration text out of the 3D scene unless it is a short
+label. Use absolute-time animations and ease-in-out camera movement.
 Use no asset paths unless assets were provided. Avoid vague visuals, flat default
 lighting, overly dense particle fields, and object counts above 6.
 """

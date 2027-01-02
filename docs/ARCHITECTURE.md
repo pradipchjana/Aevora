@@ -19,7 +19,10 @@ workspace and SQLite runtime; they are not separate databases or services.
 - Agent stages, checkpoints, run status, recovery, and events are persisted in
   SQLite.
 - Versioned scene documents are validated by Python and rendered by the
-  TypeScript Three.js/Playwright backend.
+  Three.js/Playwright or Blender backend through one renderer protocol.
+- Blender rendering can use an optional live Blender MCP session or the
+  headless Blender worker; both return frames to the existing checkpoint and
+  FFmpeg composition pipeline.
 - Deterministic frame/timeline composition and output verification use FFmpeg
   and ffprobe.
 - Local narration providers and imported media are managed as project assets;
@@ -36,19 +39,21 @@ workspace and SQLite runtime; they are not separate databases or services.
 - Automatic asset planning and image-to-scene assignment remain future work.
 - SQLite schema creation is idempotent for the current schema, but there is no
   explicit versioned migration mechanism yet.
-- Platform support is limited by local dependencies and the POSIX `fcntl`
-  project lock; do not assume Windows compatibility.
+- Blender, MCP, Node.js, Playwright and FFmpeg are optional local dependencies;
+  their availability is checked by the selected backend.
+- Blender-only features (model import, motion blur, volumetrics) report an
+  unsupported-backend error when selected with Three.js.
 
 ## Rendering boundary (v0.3)
 
 The existing storyboard `SceneManifest` remains backward compatible and
 describes planning data. Render-ready scenes use a separate strict Pydantic
 `SceneDocument` (`schemaVersion: "1.0"`). Python validates and fingerprints
-each scene, then sends a JSON request to the compiled strict-TypeScript Node
-renderer. The renderer builds a Three.js scene, evaluates one or more absolute
-timestamps, and captures PNGs from headless Chromium. Scene and frame metadata
-is stored in the same `ProjectStore` database; no renderer-specific database is
-created.
+each scene, then dispatches structured frame requests through the renderer
+protocol. Three.js builds a scene and captures PNGs from headless Chromium;
+Blender uses either MCP or its headless worker. Scene and frame metadata is
+stored in the same `ProjectStore` database; frame callbacks checkpoint
+completed Blender frames during long renders.
 
 ## Composition boundary (v0.4)
 
@@ -66,10 +71,11 @@ capabilities before generation. The asset manager hashes canonical requests,
 validates outputs, writes files under the project, and persists metadata and
 retry/recovery state in the existing SQLite runtime. macOS `say` plus
 `afconvert` and the optional Kokoro provider provide local narration when their
-dependencies are available. Image and music generation are unavailable without
-a supported local model. Imported music and generated narration can be passed
-to the compositor; image-to-scene assignment and automatic asset planning
-remain future work.
+dependencies are available. Background music uses a built-in procedural
+synthesizer or an imported file. Image generation still needs a supported
+backend. Blender is an optional renderer for the existing versioned scene
+documents. Image-to-scene assignment and automatic asset planning remain
+future work.
 
 ## Evaluation and repair boundary (v0.6)
 

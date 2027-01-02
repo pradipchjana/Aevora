@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import fcntl
+import errno
 import json
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -22,6 +23,45 @@ _MODEL_TYPES = {"ScriptDocument": ScriptDocument, "SceneManifest": SceneManifest
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _lock_file(handle, *, windows: bool | None = None) -> None:
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        import msvcrt
+
+        handle.seek(0)
+        if handle.read(1) == "":
+            handle.seek(0)
+            handle.write("\0")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_file(handle, *, windows: bool | None = None) -> None:
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _lock_is_busy(error: OSError) -> bool:
+    return error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK} or getattr(
+        error, "winerror", None
+    ) in {33, 36}
 
 
 def _encode(value: Any) -> Any:
@@ -123,13 +163,15 @@ class ProjectStore:
         lock_name = hashlib.sha256(project_id.encode("utf-8")).hexdigest() + ".lock"
         with (lock_dir / lock_name).open("a+") as handle:
             try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise RuntimeError(f"Project is already running: {project_id}") from exc
+                _lock_file(handle)
+            except OSError as exc:
+                if _lock_is_busy(exc):
+                    raise RuntimeError(f"Project is already running: {project_id}") from exc
+                raise
             try:
                 yield
             finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                _unlock_file(handle)
 
     def create_project(self, project_id: str, project_dir: Path, prompt: str) -> None:
         now = _now()

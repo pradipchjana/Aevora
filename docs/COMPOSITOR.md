@@ -16,7 +16,9 @@ path is resolved inside the project; an absolute path is used directly.
 Configuration can select `--fps`, `--width`, `--height`, `--crf` (0–51),
 `--preset`, and `--transition cut|fade|crossfade`. Python callers can also
 provide narration/music files and their volumes, fade durations and music loop
-choice through `ComposeConfig`.
+choice through `ComposeConfig`. Generate a local procedural music asset or
+import a soundtrack before composition; the latest project-level music asset
+is picked up automatically.
 
 Project defaults can be placed in `<project-dir>/compositor.json`; the checked
 in [`examples/compositor.json`](../examples/compositor.json) shows the supported
@@ -49,8 +51,9 @@ settings trigger a new encode. Interrupted running jobs recover as pending.
 
 The Python interface supports optional narration and music inputs, independent
 volume levels, audio fades, and looping music. The final audio is padded or
-trimmed to the video timeline so short audio cannot shorten the video. No TTS
-or music generation is included.
+trimmed to the video timeline so short audio cannot shorten the video.
+Background music is generated with the built-in procedural synthesizer or
+imported from a local file; it is not AI-generated.
 
 Hard cuts are the default. Fade applies deterministic fade-in/out to each
 scene. Crossfade uses FFmpeg `xfade`; overlap time is compensated at the end so

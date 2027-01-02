@@ -35,7 +35,7 @@ class Scene(BaseModel):
 class SceneManifest(BaseModel):
     project_title: str
     style: str = "cinematic 3D"
-    aspect_ratio: str = "16:9"
+    aspect_ratio: str = "9:16"
     fps: int = 30
     scenes: list[Scene] = Field(min_length=1)
 

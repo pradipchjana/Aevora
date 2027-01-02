@@ -3,10 +3,13 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from aevora.core.persistence import ProjectStore
-from aevora.rendering.backend import ThreeJSRenderer, sha256_file
+from aevora.rendering.backend import sha256_file
+from aevora.rendering.blender import create_renderer
+from aevora.rendering.protocol import RenderProgress
 from aevora.rendering.schema import SceneDocument
 
 
@@ -101,16 +104,22 @@ class ProjectRenderService:
         scene_id: str | None = None,
         frame_range: tuple[int, int] | None = None,
         force: bool = False,
+        renderer_id: str = "threejs",
+        on_progress: Callable[[RenderProgress], None] | None = None,
     ) -> list[dict[str, object]]:
         """Render selected scenes or frame ranges and persist scene checkpoints."""
         with self.store.project_lock(self.project_id):
-            return await self._render_locked(scene_id, frame_range, force)
+            return await self._render_locked(
+                scene_id, frame_range, force, renderer_id, on_progress
+            )
 
     async def _render_locked(
         self,
         scene_id: str | None,
         frame_range: tuple[int, int] | None,
         force: bool = False,
+        renderer_id: str = "threejs",
+        on_progress: Callable[[RenderProgress], None] | None = None,
     ) -> list[dict[str, object]]:
         self.store.recover_interrupted(self.project_id)
         manifest_path = self.project_dir / "scene_manifest.json"
@@ -125,6 +134,7 @@ class ProjectRenderService:
                 "scene": scene_id,
                 "frames": frame_range,
                 "force": force,
+                "renderer": renderer_id,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -136,7 +146,7 @@ class ProjectRenderService:
         active_scene: str | None = None
         try:
             documents = self._scene_documents(scene_id)
-            renderer = ThreeJSRenderer()
+            renderer = create_renderer(renderer_id, self.project_dir)
             renderer_hash = renderer.configuration_hash()
             for document in documents:
                 total_frames = math.ceil(document.duration * document.fps)
@@ -216,28 +226,60 @@ class ProjectRenderService:
                 )
                 missing = [index for index in requested if index not in valid_frames]
                 if missing:
+                    def record_frame(
+                        index: int,
+                        path: Path,
+                        scene_document: SceneDocument = document,
+                        scene_input_hash: str = input_hash,
+                        requested_indices: tuple[int, ...] = tuple(missing),
+                        frame_records: dict[int, dict[str, object]] = valid_frames,
+                        total_requested: int = len(requested),
+                        progress_callback: Callable[[RenderProgress], None] | None = on_progress,
+                    ) -> None:
+                        if index not in requested_indices:
+                            raise RuntimeError(f"Renderer returned an unrequested frame: {index}")
+                        renderer.validate_png(
+                            path,
+                            scene_document.resolution.width,
+                            scene_document.resolution.height,
+                        )
+                        frame_hash = sha256_file(path)
+                        self.store.record_rendered_frame(
+                            self.project_id,
+                            scene_document.scene_id,
+                            scene_input_hash,
+                            index,
+                            str(path),
+                            frame_hash,
+                        )
+                        frame_records[index] = {
+                            "frame_index": index,
+                            "output_path": str(path),
+                            "sha256": frame_hash,
+                        }
+                        if progress_callback:
+                            progress_callback(
+                                RenderProgress(
+                                    scene_id=scene_document.scene_id,
+                                    renderer_id=renderer.renderer_id,
+                                    frame_index=index,
+                                    completed=len(frame_records),
+                                    total=total_requested,
+                                    path=path,
+                                )
+                            )
+
                     paths = await asyncio.to_thread(
                         renderer.render_frames,
                         document,
                         missing,
                         output_dir,
                         self.project_dir,
+                        record_frame,
                     )
                     for index, path in zip(missing, paths, strict=True):
-                        frame_hash = sha256_file(path)
-                        self.store.record_rendered_frame(
-                            self.project_id,
-                            document.scene_id,
-                            input_hash,
-                            index,
-                            str(path),
-                            frame_hash,
-                        )
-                        valid_frames[index] = {
-                            "frame_index": index,
-                            "output_path": str(path),
-                            "sha256": frame_hash,
-                        }
+                        if index not in valid_frames:
+                            record_frame(index, path)
                 output = {
                     "frames": [valid_frames[index] for index in requested],
                     "frame_range": [start, end],

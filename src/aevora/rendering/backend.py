@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from aevora.rendering.protocol import RenderedFrameCallback
 from aevora.rendering.schema import SceneDocument
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -15,6 +16,8 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 class ThreeJSRenderer:
     """Python adapter for the versioned Node.js renderer contract."""
+
+    renderer_id = "threejs"
 
     def __init__(self) -> None:
         self.node_dir = Path(__file__).parent / "node"
@@ -71,6 +74,7 @@ class ThreeJSRenderer:
         frame_indices: list[int],
         output_dir: Path,
         asset_base: Path,
+        on_frame: RenderedFrameCallback | None = None,
     ) -> list[Path]:
         request: dict[str, Any] = {
             "action": "render",
@@ -109,6 +113,9 @@ class ThreeJSRenderer:
             )
         for path in paths:
             self.validate_png(path, scene.resolution.width, scene.resolution.height)
+        if on_frame:
+            for index, path in zip(frame_indices, paths, strict=True):
+                on_frame(index, path)
         return paths
 
     @staticmethod

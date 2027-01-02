@@ -79,6 +79,7 @@ To render one scene or an exclusive frame range:
 ```bash
 aevora render <project-id> --scene scene_01
 aevora render <project-id> --scene scene_01 --frames 0:60
+aevora render <project-id> --renderer blender
 ```
 
 Frames are written as numbered PNGs under each scene:
@@ -138,6 +139,7 @@ subtitles to the generated narration:
 
 ```bash
 aevora generate narration <project-id> --provider kokoro --language hi --voice hf_alpha
+aevora generate music <project-id> --prompt "Calm underwater ambience" --duration 45
 aevora generate music <project-id> --file ./music.wav
 aevora captions <project-id> --language hi
 ```
@@ -156,8 +158,9 @@ export PYTORCH_ENABLE_MPS_FALLBACK=1
 
 The fallback enables MPS acceleration on Apple Silicon. Kokoro downloads its
 model and voice files on first synthesis, so approve/cache those through
-Hugging Face if required by workplace policy. Music generation is disabled for
-now; import an audio file instead. Word alignment requires the optional
+Hugging Face if required by workplace policy. The built-in procedural music
+provider creates simple synthesized ambience locally; use `--file` to import a
+recorded soundtrack instead. Word alignment requires the optional
 WhisperX dependency and its local alignment model. Sound effects can be
 imported with an explicit timeline start:
 

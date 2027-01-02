@@ -1,10 +1,12 @@
 import sqlite3
+import sys
+from types import ModuleType
 
 import pytest
 
 from aevora.core.agent import Agent
 from aevora.core.orchestrator import Orchestrator
-from aevora.core.persistence import ProjectStore
+from aevora.core.persistence import ProjectStore, _lock_file, _unlock_file
 from aevora.core.registry import AgentRegistry
 
 
@@ -162,3 +164,24 @@ def test_project_lock_rejects_concurrent_run(tmp_path):
         store.project_lock("p1"),
     ):
         pass
+
+
+def test_windows_project_lock_uses_one_byte_msvcrt_region(tmp_path, monkeypatch):
+    module = ModuleType("msvcrt")
+    module.LK_NBLCK = 1
+    module.LK_UNLCK = 2
+    calls = []
+    module.locking = lambda descriptor, operation, length: calls.append(
+        (descriptor, operation, length)
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", module)
+    lock_path = tmp_path / "windows.lock"
+
+    with lock_path.open("a+") as handle:
+        _lock_file(handle, windows=True)
+        handle.seek(0)
+        assert handle.read() == "\0"
+        _unlock_file(handle, windows=True)
+
+    assert [operation for _, operation, _ in calls] == [module.LK_NBLCK, module.LK_UNLCK]
+    assert all(length == 1 for _, _, length in calls)

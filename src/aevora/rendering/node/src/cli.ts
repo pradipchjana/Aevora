@@ -14,8 +14,15 @@ function jsonResponse(response: ServerResponse, status: number, body: unknown): 
 }
 
 function assetPath(urlPath: string): string | null {
-  const base = resolve(nodeRoot, "node_modules/three/build");
-  const requested = resolve(base, decodeURIComponent(urlPath.slice("/three/".length)));
+  const relative = decodeURIComponent(urlPath.slice("/three/".length));
+  const addonsPrefix = "addons/";
+  const base = relative.startsWith(addonsPrefix)
+    ? resolve(nodeRoot, "node_modules/three/examples/jsm")
+    : resolve(nodeRoot, "node_modules/three/build");
+  const requested = resolve(
+    base,
+    relative.startsWith(addonsPrefix) ? relative.slice(addonsPrefix.length) : relative,
+  );
   return requested === base || requested.startsWith(base + sep) ? requested : null;
 }
 
@@ -24,7 +31,7 @@ async function serve(request: IncomingMessage, response: ServerResponse): Promis
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html><html><head><meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
-      <script type="importmap">{"imports":{"three":"/three/three.module.js"}}</script>
+      <script type="importmap">{"imports":{"three":"/three/three.module.js","three/addons/":"/three/addons/"}}</script>
       <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
       canvas{display:block}</style></head><body><canvas></canvas>
       <script type="module" src="/renderer.js"></script></body></html>`);

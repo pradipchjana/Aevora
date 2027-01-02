@@ -1,12 +1,22 @@
 export type Vector3 = [number, number, number];
 export type Easing = "linear" | "ease-in" | "ease-out" | "ease-in-out";
-export type ObjectType = "sphere" | "box" | "plane" | "cylinder" | "torus" | "text" | "particles";
+export type ObjectType =
+  | "sphere" | "box" | "plane" | "cylinder" | "torus" | "text" | "particles"
+  | "model" | "instances";
+export type MaterialPreset =
+  | "cartoon" | "stylized_metal" | "plastic" | "glass" | "water"
+  | "emissive" | "organic" | "toon";
 
 export interface SceneMaterial {
   type: "standard" | "basic" | "phong";
+  preset: MaterialPreset | null;
   color: string;
-  roughness: number;
-  metalness: number;
+  roughness: number | null;
+  metalness: number | null;
+  transmission: number | null;
+  ior: number | null;
+  subsurface: number | null;
+  toonSteps: number;
   opacity: number;
   transparent: boolean;
   emissive: string;
@@ -21,6 +31,10 @@ export interface SceneObject {
   position: Vector3;
   rotation: Vector3;
   scale: Vector3;
+  modelAsset: string | null;
+  instanceOf: string | null;
+  instanceCount: number;
+  instanceSpacing: Vector3;
   material: SceneMaterial | null;
   castShadow: boolean;
   receiveShadow: boolean;
@@ -60,7 +74,9 @@ export interface SceneAnimation {
     | "material.metalness"
     | "material.emissiveIntensity"
     | "camera.position"
-    | "camera.lookAt";
+    | "camera.lookAt"
+    | "camera.fov"
+    | "camera.focalLength";
   from: number | string | Vector3;
   to: number | string | Vector3;
   start: number;
@@ -78,8 +94,17 @@ export interface SceneDocument {
     position: Vector3;
     lookAt: Vector3;
     fov: number;
+    focalLength: number | null;
+    trackTarget: string | null;
     near: number;
     far: number;
+  };
+  renderSettings: {
+    engine: "eevee";
+    samples: number;
+    quality: "preview" | "standard" | "high";
+    shadowQuality: "low" | "medium" | "high";
+    motionBlur: boolean;
   };
   objects: SceneObject[];
   lights: SceneLight[];
@@ -87,12 +112,14 @@ export interface SceneDocument {
   style: {
     name: string;
     background: string;
+    lightingPreset: "custom" | "soft_cinematic" | "three_point" | "underwater";
     defaultMaterial: SceneMaterial;
   };
   environment: {
     fogColor: string | null;
     fogNear: number;
     fogFar: number;
+    volumetricDensity: number;
   };
   transition: "cut" | "fade" | "dissolve";
   transitionDuration: number;

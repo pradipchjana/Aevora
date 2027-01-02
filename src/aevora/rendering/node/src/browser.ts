@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type {
   SceneAnimation,
   SceneDocument,
@@ -52,6 +54,7 @@ async function makeMaterial(
   assets: Record<string, string>,
 ): Promise<THREE.Material> {
   const material = { ...scene.style.defaultMaterial, ...(object.material ?? {}) };
+  const preset = material.preset;
   let map: THREE.Texture | undefined;
   if (material.texture) {
     const source = assets[material.texture];
@@ -101,34 +104,71 @@ async function makeMaterial(
     map: map ?? null,
   };
   if (material.type === "basic") return new THREE.MeshBasicMaterial(common);
+  if (preset === "toon") {
+    const data = new Uint8Array(material.toonSteps * 4);
+    for (let index = 0; index < material.toonSteps; index += 1) {
+      const shade = Math.round((0.2 + 0.8 * index / (material.toonSteps - 1)) * 255);
+      data.set([shade, shade, shade, 255], index * 4);
+    }
+    const gradient = new THREE.DataTexture(
+      data, material.toonSteps, 1, THREE.RGBAFormat,
+    );
+    gradient.magFilter = THREE.NearestFilter;
+    gradient.minFilter = THREE.NearestFilter;
+    gradient.needsUpdate = true;
+    return new THREE.MeshToonMaterial({ ...common, gradientMap: gradient });
+  }
   if (material.type === "phong") return new THREE.MeshPhongMaterial({
     ...common,
     emissive: material.emissive,
-    emissiveIntensity: material.emissiveIntensity,
+    emissiveIntensity: material.emissiveIntensity || (preset === "emissive" ? 1.5 : 0),
   });
+  const roughness = material.roughness ?? (
+    preset === "stylized_metal" ? 0.28
+      : preset === "plastic" ? 0.24
+        : preset === "glass" ? 0.08
+          : preset === "water" ? 0.2
+            : preset === "cartoon" ? 0.8
+              : 0.55
+  );
+  const metalness = material.metalness ?? (preset === "stylized_metal" ? 0.8 : 0);
+  const emissive = preset === "emissive" ? material.color : material.emissive;
+  const emissiveIntensity = material.emissiveIntensity || (preset === "emissive" ? 1.5 : 0);
+  if (preset === "glass" || preset === "water") {
+    return new THREE.MeshPhysicalMaterial({
+      ...common,
+      roughness,
+      metalness,
+      transmission: material.transmission ?? (preset === "glass" ? 0.95 : 0.7),
+      ior: material.ior ?? (preset === "water" ? 1.333 : 1.45),
+      thickness: 0.5,
+      emissive,
+      emissiveIntensity,
+    });
+  }
   return new THREE.MeshStandardMaterial({
     ...common,
-    roughness: material.roughness,
-    metalness: material.metalness,
-    emissive: material.emissive,
-    emissiveIntensity: material.emissiveIntensity,
+    roughness,
+    metalness,
+    emissive,
+    emissiveIntensity,
   });
 }
 
 function geometry(object: SceneObject): THREE.BufferGeometry {
   switch (object.type) {
     case "sphere":
-      return new THREE.SphereGeometry(object.radius, 32, 24);
+      return new THREE.SphereGeometry(object.radius, 64, 48);
     case "box":
       return new THREE.BoxGeometry(...object.dimensions);
     case "plane":
       return new THREE.PlaneGeometry(object.dimensions[0], object.dimensions[1]);
     case "cylinder":
       return new THREE.CylinderGeometry(
-        object.radiusTop, object.radiusBottom, object.height, 32,
+        object.radiusTop, object.radiusBottom, object.height, 48,
       );
     case "torus":
-      return new THREE.TorusGeometry(object.radius, object.tube, 16, 64);
+      return new THREE.TorusGeometry(object.radius, object.tube, 24, 96);
     case "text":
       return new THREE.PlaneGeometry(object.textSize * 4, object.textSize);
     case "particles": {
@@ -143,6 +183,9 @@ function geometry(object: SceneObject): THREE.BufferGeometry {
       points.setAttribute("position", new THREE.BufferAttribute(positions, 3));
       return points;
     }
+    case "model":
+    case "instances":
+      throw new Error(`Object type '${object.type}' requires a dedicated Three.js loader`);
   }
 }
 
@@ -150,6 +193,9 @@ function makeObject(
   object: SceneObject,
   material: THREE.Material,
 ): THREE.Object3D {
+  if (object.type === "model" || object.type === "instances") {
+    throw new Error(`Object type '${object.type}' requires a dedicated Three.js loader`);
+  }
   if (object.type === "particles") {
     if (!(material instanceof THREE.PointsMaterial)) {
       throw new Error(`Invalid particle material for '${object.id}'`);
@@ -167,13 +213,20 @@ function makeObject(
 
 function addLight(scene: THREE.Scene, light: SceneDocument["lights"][number]): void {
   if (light.type === "ambient") {
-    scene.add(new THREE.AmbientLight(light.color, light.intensity));
+    const groundColor = new THREE.Color(light.color).multiplyScalar(0.28);
+    scene.add(new THREE.HemisphereLight(light.color, groundColor, light.intensity));
     return;
   }
   if (light.type === "directional") {
     const directional = new THREE.DirectionalLight(light.color, light.intensity);
     directional.position.copy(vector(light.position));
     directional.castShadow = light.castShadow;
+    if (light.castShadow) {
+      directional.shadow.mapSize.set(2048, 2048);
+      directional.shadow.bias = -0.00015;
+      directional.shadow.normalBias = 0.025;
+      directional.shadow.radius = 4;
+    }
     directional.target.position.copy(vector(light.target));
     scene.add(directional, directional.target);
     return;
@@ -182,6 +235,11 @@ function addLight(scene: THREE.Scene, light: SceneDocument["lights"][number]): v
     const point = new THREE.PointLight(light.color, light.intensity, light.distance, light.decay);
     point.position.copy(vector(light.position));
     point.castShadow = light.castShadow;
+    if (light.castShadow) {
+      point.shadow.mapSize.set(1024, 1024);
+      point.shadow.bias = -0.00015;
+      point.shadow.normalBias = 0.025;
+    }
     scene.add(point);
     return;
   }
@@ -191,7 +249,43 @@ function addLight(scene: THREE.Scene, light: SceneDocument["lights"][number]): v
   spot.position.copy(vector(light.position));
   spot.target.position.copy(vector(light.target));
   spot.castShadow = light.castShadow;
+  if (light.castShadow) {
+    spot.shadow.mapSize.set(1024, 1024);
+    spot.shadow.bias = -0.00015;
+    spot.shadow.normalBias = 0.025;
+    spot.shadow.radius = 4;
+  }
   scene.add(spot, spot.target);
+}
+
+function addLightingPreset(
+  scene: THREE.Scene,
+  preset: SceneDocument["style"]["lightingPreset"],
+): void {
+  const underwater = preset === "underwater";
+  scene.add(new THREE.AmbientLight(underwater ? "#50b6d2" : "#b9c9e8", 0.45));
+  const key = new THREE.DirectionalLight(
+    underwater ? "#65d6ff" : "#fff0dd",
+    preset === "three_point" ? 1.5 : 1.2,
+  );
+  key.position.set(4, 6, 8);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.bias = -0.00015;
+  key.shadow.normalBias = 0.025;
+  key.shadow.radius = 4;
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(
+    underwater ? "#135d9a" : "#b9d8ff",
+    0.65,
+  );
+  fill.position.set(-5, 2, 4);
+  scene.add(fill);
+  if (preset === "three_point" || underwater) {
+    const rim = new THREE.DirectionalLight(underwater ? "#24d3ce" : "#9bcfff", 1.1);
+    rim.position.set(0, -5, 6);
+    scene.add(rim);
+  }
 }
 
 function setAnimation(
@@ -208,6 +302,16 @@ function setAnimation(
   };
   if (animation.property === "camera.position") camera.position.copy(asVector());
   else if (animation.property === "camera.lookAt") camera.lookAt(asVector());
+  else if (animation.property === "camera.fov") {
+    if (typeof value !== "number") throw new Error("Camera FOV animation requires a number");
+    camera.fov = value;
+    camera.updateProjectionMatrix();
+  }
+  else if (animation.property === "camera.focalLength") {
+    if (typeof value !== "number") throw new Error("Camera focal length animation requires a number");
+    camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(24 / (2 * value)));
+    camera.updateProjectionMatrix();
+  }
   else {
     const target = objects.get(animation.target);
     if (!target) throw new Error(`Animation target '${animation.target}' is missing`);
@@ -233,6 +337,7 @@ function setAnimation(
             material instanceof THREE.MeshBasicMaterial
             || material instanceof THREE.MeshStandardMaterial
             || material instanceof THREE.MeshPhongMaterial
+            || material instanceof THREE.MeshToonMaterial
             || material instanceof THREE.PointsMaterial
           )
         ) {
@@ -266,12 +371,18 @@ async function initialize(
   manifest: SceneDocument,
   assets: Record<string, string>,
 ): Promise<() => Promise<void>> {
+  if (manifest.environment.volumetricDensity > 0) {
+    throw new Error("Volumetric atmosphere is supported by the Blender renderer only");
+  }
+  if (manifest.renderSettings.motionBlur) {
+    throw new Error("Motion blur is supported by the Blender renderer only");
+  }
   const { width, height } = manifest.resolution;
   const canvas = document.querySelector("canvas");
   if (!canvas) throw new Error("Renderer canvas was not created");
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: manifest.renderSettings.quality !== "preview",
     alpha: false,
     preserveDrawingBuffer: true,
   });
@@ -279,12 +390,19 @@ async function initialize(
   renderer.setSize(width, height, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1;
-  renderer.shadowMap.enabled = true;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = manifest.renderSettings.shadowQuality !== "low";
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = true;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(manifest.style.background);
+  const room = new RoomEnvironment();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const environment = pmrem.fromScene(room, 0.04).texture;
+  room.dispose();
+  pmrem.dispose();
+  scene.environment = environment;
+  scene.environmentIntensity = 0.55;
   if (manifest.environment.fogColor) {
     scene.fog = new THREE.Fog(
       manifest.environment.fogColor,
@@ -293,31 +411,97 @@ async function initialize(
     );
   }
   if (manifest.lights.length === 0) {
-    scene.add(new THREE.AmbientLight("#ffffff", 0.7));
-    const key = new THREE.DirectionalLight("#ffffff", 1.1);
-    key.position.set(4, 6, 8);
-    key.castShadow = true;
-    scene.add(key);
+    if (manifest.style.lightingPreset === "custom") {
+      scene.add(new THREE.AmbientLight("#ffffff", 0.7));
+      const key = new THREE.DirectionalLight("#ffffff", 1.1);
+      key.position.set(4, 6, 8);
+      key.castShadow = true;
+      scene.add(key);
+    } else {
+      addLightingPreset(scene, manifest.style.lightingPreset);
+    }
   } else {
     for (const light of manifest.lights) addLight(scene, light);
   }
   const camera = new THREE.PerspectiveCamera(
     manifest.camera.fov, width / height, manifest.camera.near, manifest.camera.far,
   );
+  if (manifest.camera.focalLength) {
+    camera.fov = THREE.MathUtils.radToDeg(
+      2 * Math.atan(24 / (2 * manifest.camera.focalLength)),
+    );
+    camera.updateProjectionMatrix();
+  }
   const baseCameraPosition = vector(manifest.camera.position);
   const baseCameraLookAt = vector(manifest.camera.lookAt);
+  const baseCameraFov = camera.fov;
   const objects = new Map<string, THREE.Object3D>();
   const materials = new Map<string, THREE.Material>();
   const initial = new Map<string, { position: Vector3; rotation: Vector3; scale: Vector3 }>();
-  for (const object of manifest.objects) {
-    const material = await makeMaterial(object, manifest, assets);
-    const mesh = makeObject(object, material);
+  const gltfLoader = new GLTFLoader();
+  for (const object of manifest.objects.filter((item) => item.type !== "instances")) {
+    let mesh: THREE.Object3D;
+    let material: THREE.Material;
+    if (object.type === "model") {
+      const source = assets[object.modelAsset ?? ""];
+      if (!source) throw new Error(`Missing model asset '${object.modelAsset}'`);
+      mesh = (await gltfLoader.loadAsync(source)).scene;
+      const modelMeshes: THREE.Mesh[] = [];
+      let firstMaterial: THREE.Material | undefined;
+      mesh.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        modelMeshes.push(child);
+        child.castShadow = object.castShadow;
+        child.receiveShadow = object.receiveShadow;
+        const candidate = Array.isArray(child.material) ? child.material[0] : child.material;
+        firstMaterial ??= candidate;
+      });
+      material = firstMaterial ?? await makeMaterial(object, manifest, assets);
+      for (const child of modelMeshes) {
+        if (Array.isArray(child.material) && child.material.length === 0) {
+          child.material = material;
+        }
+      }
+    } else {
+      material = await makeMaterial(object, manifest, assets);
+      mesh = makeObject(object, material);
+    }
     mesh.position.copy(vector(object.position));
     mesh.rotation.set(...object.rotation);
     mesh.scale.copy(vector(object.scale));
     scene.add(mesh);
     objects.set(object.id, mesh);
     materials.set(object.id, material);
+    initial.set(object.id, {
+      position: object.position,
+      rotation: object.rotation,
+      scale: object.scale,
+    });
+  }
+  for (const object of manifest.objects.filter((item) => item.type === "instances")) {
+    const source = objects.get(object.instanceOf ?? "");
+    if (!(source instanceof THREE.Mesh) || Array.isArray(source.material)) {
+      throw new Error(`Instance source '${object.instanceOf}' must be a single-material mesh`);
+    }
+    const mesh = new THREE.InstancedMesh(source.geometry, source.material, object.instanceCount);
+    const spacing = object.instanceSpacing;
+    for (let index = 0; index < object.instanceCount; index += 1) {
+      const matrix = new THREE.Matrix4().compose(
+        vector([spacing[0] * index, spacing[1] * index, spacing[2] * index]),
+        new THREE.Quaternion(),
+        new THREE.Vector3(1, 1, 1),
+      );
+      mesh.setMatrixAt(index, matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.position.copy(vector(object.position));
+    mesh.rotation.set(...object.rotation);
+    mesh.scale.copy(vector(object.scale));
+    mesh.castShadow = object.castShadow;
+    mesh.receiveShadow = object.receiveShadow;
+    scene.add(mesh);
+    objects.set(object.id, mesh);
+    materials.set(object.id, source.material);
     initial.set(object.id, {
       position: object.position,
       rotation: object.rotation,
@@ -426,7 +610,11 @@ async function initialize(
       target.scale.set(...base.scale);
     }
     for (const [id, material] of materials) {
-      const definition = manifest.objects.find((object) => object.id === id)?.material;
+      const object = manifest.objects.find((item) => item.id === id);
+      const source = object?.type === "instances"
+        ? manifest.objects.find((item) => item.id === object.instanceOf)
+        : object;
+      const definition = source?.material;
       const initialMaterial = { ...manifest.style.defaultMaterial, ...(definition ?? {}) };
       if (
         material instanceof THREE.MeshBasicMaterial
@@ -441,8 +629,18 @@ async function initialize(
         material.emissiveIntensity = initialMaterial.emissiveIntensity;
       }
     }
+    camera.fov = baseCameraFov;
+    camera.updateProjectionMatrix();
     for (const animation of manifest.animations) {
       setAnimation(animation, time, objects, materials, camera);
+    }
+    if (
+      manifest.camera.trackTarget
+      && !manifest.animations.some((animation) => animation.property === "camera.lookAt")
+    ) {
+      const target = objects.get(manifest.camera.trackTarget);
+      if (!target) throw new Error(`Camera tracking target '${manifest.camera.trackTarget}' is missing`);
+      camera.lookAt(target.position);
     }
     const transitionTime = manifest.transitionDuration;
     let opacity = 1;
